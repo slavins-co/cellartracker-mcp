@@ -2,7 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { AuthError, TABLES, ensureFresh, fetchTable, getCacheAge, parseCharset } from "../exporter.js";
+import {
+  AuthError,
+  SubscriptionError,
+  TABLES,
+  ensureFresh,
+  exportAll,
+  fetchTable,
+  getCacheAge,
+  parseCharset,
+  skippedTables,
+} from "../exporter.js";
 
 describe("parseCharset", () => {
   it("returns windows-1252 when content-type is null", () => {
@@ -475,5 +485,93 @@ describe("fetchTable overall deadline (issue #112)", () => {
     expect(err!.message).not.toContain("http");
     expect(err!.message).not.toContain("myuser");
     expect(err!.message).not.toContain("SECRET_PW");
+  });
+});
+
+// CellarTracker answers HTTP 200 with this one-line page (served as text/plain)
+// when the account's subscription doesn't cover an export table.
+const SUBSCRIPTION_PAGE = "<html><body>This requires a CellarTracker Subscription.</body></html>";
+
+/** Fetch stub: the subscription page for the given tables, valid CSV for the rest. */
+function stubFetchSubscriptionGated(gated: string[]): ReturnType<typeof vi.fn> {
+  const mock = vi.fn(async (url: string) => {
+    const table = new URL(url).searchParams.get("Table") ?? "";
+    const body = gated.includes(table) ? SUBSCRIPTION_PAGE : "iWine,Wine\n123,Test\n";
+    return new Response(body, {
+      status: 200,
+      headers: { "content-type": "text/plain; Charset=ISO-8859-1" },
+    });
+  });
+  vi.stubGlobal("fetch", mock);
+  return mock;
+}
+
+describe("subscription-only export tables", () => {
+  const dir = useTempCacheDir();
+
+  it("fetchTable throws SubscriptionError for the subscription page, without retrying or leaking credentials", async () => {
+    const mock = stubFetchSubscriptionGated(["Availability"]);
+
+    const err = await fetchTable("myuser", "SECRET_PW", TABLES.Availability.params, {
+      baseDelayMs: 0,
+    }).catch((e) => e);
+    expect(err).toBeInstanceOf(SubscriptionError);
+    expect(err).not.toBeInstanceOf(AuthError);
+    expect(err.message).toContain("'Availability'");
+    expect(err.message).toContain("subscription");
+    expect(err.message).not.toContain("unexpected page");
+    expect(err.message).not.toContain("myuser");
+    expect(err.message).not.toContain("SECRET_PW");
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+
+  it("only Availability is marked subscription-only", () => {
+    expect(Object.keys(TABLES).filter((t) => TABLES[t].subscription)).toEqual(["Availability"]);
+  });
+
+  it("exportAll skips a gated Availability table and still returns the other tables", async () => {
+    stubFetchSubscriptionGated(["Availability"]);
+
+    const paths = await exportAll("u", "p", dir());
+
+    expect(Object.keys(paths).sort()).toEqual(TABLE_NAMES.filter((t) => t !== "Availability").sort());
+    expect(skippedTables(paths)).toEqual(["Availability"]);
+  });
+
+  it("removes a stale Availability_latest.csv but keeps its timestamped copies", async () => {
+    seedFreshCache(dir(), Date.now());
+    makeStale(dir(), "Availability");
+    const archived = path.join(dir(), "Availability_20260101_120000.csv");
+    fs.writeFileSync(archived, "iWine,Wine\n1,Old\n", "utf-8");
+    stubFetchSubscriptionGated(["Availability"]);
+
+    await exportAll("u", "p", dir());
+
+    expect(fs.existsSync(path.join(dir(), "Availability_latest.csv"))).toBe(false);
+    expect(fs.existsSync(archived)).toBe(true);
+  });
+
+  it("ensureFresh does not re-export every call once Availability is skipped", async () => {
+    stubFetchSubscriptionGated(["Availability"]);
+    await ensureFresh("u", "p", dir()); // first refresh skips Availability
+
+    const mock = stubFetchSuccess();
+    const paths = await ensureFresh("u", "p", dir());
+
+    expect(mock).not.toHaveBeenCalled();
+    expect(paths.Availability).toBeUndefined();
+    expect(paths.List).toBeDefined();
+  });
+
+  it("getCacheAge ignores a stale Availability_latest.csv", () => {
+    seedFreshCache(dir(), Date.now());
+    makeStale(dir(), "Availability");
+    expect(getCacheAge(dir())!).toBeLessThan(60 * 1000);
+  });
+
+  it("still fails the refresh when a required table returns the subscription page", async () => {
+    stubFetchSubscriptionGated(["List"]);
+
+    await expect(exportAll("u", "p", dir())).rejects.toBeInstanceOf(SubscriptionError);
   });
 });

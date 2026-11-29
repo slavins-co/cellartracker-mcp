@@ -691,6 +691,42 @@ describe("structured output — data tools (fixture cache)", () => {
     }
   });
 
+  it("search-cellar and drinking-recommendations work without the Availability table", async () => {
+    // Accounts without a CellarTracker subscription can't export Availability,
+    // so the cache holds every other table and the tools fall back to List data.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ct-noavail-"));
+    const prev = process.env.CT_CACHE_DIR;
+    try {
+      for (const [table, body] of Object.entries(FIXTURES)) {
+        if (table === "Availability") continue;
+        fs.writeFileSync(path.join(dir, `${table}_latest.csv`), body, "utf-8");
+      }
+      process.env.CT_CACHE_DIR = dir;
+
+      const rec = await call("drinking-recommendations", {});
+      expect(rec.isError).toBeFalsy();
+      const recText = textOf(rec);
+      expect(recText).toContain("Regression Chardonnay");
+      expect(recText).toContain("active CellarTracker subscription");
+      expect(recText).not.toContain("Pacing:"); // drinkability index comes only from Availability
+
+      const found = await call("search-cellar", { query: "Barolo" });
+      expect(found.isError).toBeFalsy();
+      expect(textOf(found)).toContain("Barolo Gamma");
+      expect(textOf(found)).toContain("active CellarTracker subscription");
+    } finally {
+      if (prev === undefined) delete process.env.CT_CACHE_DIR;
+      else process.env.CT_CACHE_DIR = prev;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("search-cellar adds no subscription note when Availability is cached", async () => {
+    const text = textOf(await call("search-cellar", { query: "Barolo" }));
+    expect(text).toContain("Barolo Gamma");
+    expect(text).not.toContain("active CellarTracker subscription");
+  });
+
   it("cellar-stats totals agree with the text headline", async () => {
     const r = await call("cellar-stats", {});
     const sc = r.structuredContent as { totalBottles: number; uniqueWines: number };

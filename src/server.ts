@@ -11,7 +11,15 @@ import { createRequire } from "node:module";
 import path from "node:path";
 
 import { clearUserData, getCacheDir, getConfigDir, getCredentials, looksLikeTemplate } from "./config.js";
-import { AuthError, TABLES, ensureFresh, exportAll, fetchTable } from "./exporter.js";
+import {
+  AuthError,
+  SubscriptionError,
+  TABLES,
+  ensureFresh,
+  exportAll,
+  fetchTable,
+  skippedTables,
+} from "./exporter.js";
 import {
   type WineRow,
   type PurchaseRow,
@@ -58,6 +66,22 @@ async function getFreshPaths(): Promise<Record<string, string>> {
   const { username, password } = getCredentials();
   const cacheDir = getCacheDir();
   return ensureFresh(username, password, cacheDir);
+}
+
+/**
+ * Load the Availability table if this account can export it. CellarTracker
+ * only exports it to subscribers; without it, tools fall back to the List
+ * table's own windows and CT score, and say so in `note`.
+ */
+function loadAvailability(paths: Record<string, string>): { rows: Row[]; note: string | null } {
+  if (paths.Availability) return { rows: loadTable(paths.Availability), note: null };
+  return {
+    rows: [],
+    note:
+      "Note: CellarTracker exports the Availability table (professional scores and " +
+      "drinkability index) only to accounts with an active CellarTracker subscription, " +
+      "so these results use the drinking windows and CT score from your cellar list alone.",
+  };
 }
 
 const ALL_SCORE_FIELDS = ["CT", "JR", "WA", "WS", "AG", "WE", "JG", "D", "JH", "VM"];
@@ -402,8 +426,8 @@ export function createServer(): McpServer {
       }
 
       // Cross-reference with availability for scores and windows (deferred until after filtering)
-      const availRows = loadTable(paths.Availability);
-      results = crossReference(results, availRows, "iWine");
+      const avail = loadAvailability(paths);
+      results = crossReference(results, avail.rows, "iWine");
 
       const total = results.length;
       const off = clampOffset(offset);
@@ -427,6 +451,7 @@ export function createServer(): McpServer {
       }
       const footer = paginationFooter(off, shown.length, total);
       if (footer) lines.push(footer);
+      if (avail.note) lines.push("", avail.note);
 
       return {
         content: [{ type: "text", text: lines.join("\n") }],
@@ -458,14 +483,14 @@ export function createServer(): McpServer {
       const maxResults = max_results ?? 10;
       const paths = await getFreshPaths();
       let listRows = loadTable(paths.List);
-      const availRows = loadTable(paths.Availability);
+      const avail = loadAvailability(paths);
 
       if (color) {
         listRows = search(listRows, { Color: color });
       }
 
       const currentYear = new Date().getFullYear();
-      let prioritized = drinkingPriority(listRows, availRows, currentYear);
+      let prioritized = drinkingPriority(listRows, avail.rows, currentYear);
       prioritized = prioritized.slice(0, maxResults);
 
       if (prioritized.length === 0) {
@@ -526,6 +551,7 @@ export function createServer(): McpServer {
         if (link) lines.push(`   Link: ${link}`);
         lines.push("");
       }
+      if (avail.note) lines.push(avail.note);
 
       return {
         content: [{ type: "text", text: lines.join("\n") }],
@@ -1201,6 +1227,11 @@ export function createServer(): McpServer {
         lines.push(`  ${tableName.padEnd(15)} ${String(rows.length).padStart(6)} rows  (${desc})`);
         tables.push({ name: tableName, rows: rows.length, description: desc });
       }
+      for (const tableName of skippedTables(paths)) {
+        lines.push(
+          `  ${tableName.padEnd(15)}  skipped  (needs an active CellarTracker subscription)`
+        );
+      }
       lines.push("", `Server: cellartracker-mcp v${version}`);
 
       return {
@@ -1389,6 +1420,7 @@ export function createServer(): McpServer {
       },
       async (uri) => {
         const paths = await getFreshPaths();
+        if (!paths[tableName]) throw new SubscriptionError(tableName);
         const csvText = fs.readFileSync(paths[tableName], "utf-8");
         return {
           contents: [{ uri: uri.href, mimeType: "text/csv", text: csvText }],

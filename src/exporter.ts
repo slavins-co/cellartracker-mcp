@@ -24,15 +24,25 @@ export class AuthError extends Error {
   }
 }
 
+/**
+ * `subscription: true` marks a table CellarTracker only exports to paying
+ * subscribers. For a free account it answers HTTP 200 with a one-line HTML
+ * page instead of CSV; such a table is skipped rather than failing every
+ * refresh, and tools fall back to the data in the other tables.
+ */
 export const TABLES: Record<
   string,
-  { params: Record<string, string>; desc: string }
+  { params: Record<string, string>; desc: string; subscription?: boolean }
 > = {
   List: { params: { Table: "List", Location: "1" }, desc: "Current cellar inventory" },
   Notes: { params: { Table: "Notes" }, desc: "Tasting notes" },
   Purchase: { params: { Table: "Purchase" }, desc: "Purchase history" },
   Consumed: { params: { Table: "Consumed" }, desc: "Consumed wines" },
-  Availability: { params: { Table: "Availability" }, desc: "Drinking windows & pro scores" },
+  Availability: {
+    params: { Table: "Availability" },
+    desc: "Drinking windows & pro scores",
+    subscription: true,
+  },
   Tag: { params: { Table: "Tag" }, desc: "Wishlists & custom lists" },
   Bottles: { params: { Table: "Bottles" }, desc: "Individual bottle records" },
   Pending: { params: { Table: "Pending" }, desc: "Pending/in-transit orders" },
@@ -56,6 +66,33 @@ export class ServiceError extends Error {
     this.name = "ServiceError";
   }
 }
+
+/**
+ * Exact text of the page CellarTracker returns (HTTP 200) when the account's
+ * subscription does not cover the requested export table.
+ */
+const SUBSCRIPTION_MARKER = "This requires a CellarTracker Subscription.";
+
+/** Typed error for an export table the account's CellarTracker subscription does not cover. */
+export class SubscriptionError extends Error {
+  readonly table: string;
+  constructor(table: string) {
+    super(
+      `CellarTracker only exports the '${table}' table to accounts with an active ` +
+        "CellarTracker subscription. Check the account's subscription status on cellartracker.com."
+    );
+    this.name = "SubscriptionError";
+    this.table = table;
+  }
+}
+
+/** True for tables CellarTracker exports only to subscribers. */
+function isSubscriptionTable(tableName: string): boolean {
+  return TABLES[tableName]?.subscription === true;
+}
+
+/** Tables every refresh must deliver; subscription tables are best-effort. */
+const REQUIRED_TABLES = Object.keys(TABLES).filter((t) => !isSubscriptionTable(t));
 
 /** Internal marker for transient failures (network/timeout or HTTP 5xx) that are safe to retry. */
 class RetryableError extends Error {
@@ -113,12 +150,17 @@ function decodeBody(buffer: ArrayBuffer, contentType: string | null): string {
 /**
  * A single fetch attempt. Classifies the outcome into typed errors:
  * - AuthError: 401/403, or an HTML body carrying the not-logged-in marker.
+ * - SubscriptionError: an HTML body carrying the subscription-required marker.
  * - ServiceError: any other HTML body (maintenance/error page) on a 2xx.
  * - RetryableError: network/timeout failure, body-read failure, or HTTP 5xx.
  * - plain Error("HTTP <status>"): other 4xx (non-retryable, non-auth).
  * Never includes the request URL (which carries the password) in any message.
  */
-async function fetchTableOnce(url: string, timeoutMs: number): Promise<string> {
+async function fetchTableOnce(
+  url: string,
+  table: string,
+  timeoutMs: number
+): Promise<string> {
   let response: Response;
   try {
     response = await fetch(url, {
@@ -157,6 +199,9 @@ async function fetchTableOnce(url: string, timeoutMs: number): Promise<string> {
     if (text.includes(NOT_LOGGED_IN_MARKER)) {
       throw new AuthError();
     }
+    if (text.includes(SUBSCRIPTION_MARKER)) {
+      throw new SubscriptionError(table);
+    }
     throw new ServiceError();
   }
 
@@ -166,7 +211,8 @@ async function fetchTableOnce(url: string, timeoutMs: number): Promise<string> {
 /**
  * Fetch a single table from CellarTracker as CSV text, retrying transient
  * failures. Retries network errors and HTTP 5xx (2 retries, jittered exponential
- * backoff ~1s then ~3s); never retries AuthError, ServiceError, or 4xx. All
+ * backoff ~1s then ~3s); never retries AuthError, SubscriptionError,
+ * ServiceError, or 4xx. All
  * attempts share one FETCH_DEADLINE_MS budget; a retry starts only if at least
  * MIN_ATTEMPT_MS would remain after its backoff. Decodes using the charset from
  * the Content-Type header, falling back to windows-1252.
@@ -198,10 +244,10 @@ export async function fetchTable(
       // Attempt 1 gets the full budget; retries only ever start with at least
       // MIN_ATTEMPT_MS left, so the timeout is always positive. Floored because
       // AbortSignal.timeout rejects non-integer delays.
-      return await fetchTableOnce(url, Math.floor(deadline - performance.now()));
+      return await fetchTableOnce(url, table, Math.floor(deadline - performance.now()));
     } catch (e) {
       // Auth/service failures are definitive — surface their clean messages as-is.
-      if (e instanceof AuthError || e instanceof ServiceError) {
+      if (e instanceof AuthError || e instanceof SubscriptionError || e instanceof ServiceError) {
         throw e;
       }
       if (!(e instanceof RetryableError)) {
@@ -293,7 +339,13 @@ export async function exportTable(
   return latestPath;
 }
 
-/** Export all 8 tables from CellarTracker in parallel. Returns table name → latest path. */
+/**
+ * Export all tables from CellarTracker in parallel. Returns table name → latest
+ * path. A subscription table the account can't export is left out of the result
+ * and its stale `_latest.csv` is removed, so tools never present old scores and
+ * windows as current; its timestamped copies are kept. Any other failure,
+ * including a required table refused for lack of a subscription, rejects.
+ */
 export async function exportAll(
   username: string,
   password: string,
@@ -301,17 +353,35 @@ export async function exportAll(
 ): Promise<Record<string, string>> {
   const tableNames = Object.keys(TABLES);
   const paths = await Promise.all(
-    tableNames.map((name) => exportTable(username, password, name, cacheDir))
+    tableNames.map(async (name): Promise<string | null> => {
+      try {
+        return await exportTable(username, password, name, cacheDir);
+      } catch (e) {
+        if (e instanceof SubscriptionError && isSubscriptionTable(name)) {
+          fs.rmSync(path.join(cacheDir, `${name}_latest.csv`), { force: true });
+          return null;
+        }
+        throw e;
+      }
+    })
   );
   const results: Record<string, string> = {};
   for (let i = 0; i < tableNames.length; i++) {
-    results[tableNames[i]] = paths[i];
+    const p = paths[i];
+    if (p !== null) results[tableNames[i]] = p;
   }
   return results;
 }
 
+/** Subscription tables missing from an export result (skipped for lack of a subscription). */
+export function skippedTables(paths: Record<string, string>): string[] {
+  return Object.keys(TABLES).filter((t) => isSubscriptionTable(t) && !(t in paths));
+}
+
 /**
- * Check the age of the OLDEST _latest.csv in the cache directory. Returns ms or null.
+ * Check the age of the OLDEST required table's _latest.csv in the cache
+ * directory. Returns ms, or null if none exists. Subscription tables are not
+ * counted, so a skipped one can't keep the cache permanently "stale".
  *
  * Uses the oldest (not newest) mtime so a partial-failure refresh self-heals: if
  * exportAll writes 7 fresh files before an 8th table's fetch rejects, the stale
@@ -323,7 +393,7 @@ export function getCacheAge(cacheDir: string): number | null {
   try {
     files = fs
       .readdirSync(cacheDir)
-      .filter((f) => f.endsWith("_latest.csv"));
+      .filter((f) => REQUIRED_TABLES.some((t) => f === `${t}_latest.csv`));
   } catch {
     return null;
   }
@@ -383,8 +453,9 @@ export async function ensureFresh(
       results[tableName] = latest;
     }
   }
-  // If any table is missing, re-export everything
-  if (Object.keys(results).length < Object.keys(TABLES).length) {
+  // If any required table is missing, re-export everything. A missing
+  // subscription table waits for the next scheduled refresh.
+  if (REQUIRED_TABLES.some((t) => !(t in results))) {
     return dedupedExportAll(username, password, cacheDir);
   }
   return results;
