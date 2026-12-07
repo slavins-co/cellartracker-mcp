@@ -1,5 +1,7 @@
 # CellarTracker MCP
 
+[![slavins-co/cellartracker-mcp MCP server](https://glama.ai/mcp/servers/slavins-co/cellartracker-mcp/badges/score.svg)](https://glama.ai/mcp/servers/slavins-co/cellartracker-mcp)
+
 > **Disclaimer:** This is a community-maintained project with no affiliation to, or endorsement by, CellarTracker! LLC. It uses CellarTracker's self-serve [data export](https://support.cellartracker.com/article/29-exporting-data) on your own account's behalf.
 
 Connect Claude to your [CellarTracker](https://www.cellartracker.com/) wine cellar. Query your inventory, get drinking recommendations, and analyze purchases and drinking history, all through natural conversation. No need to refresh your inventory, or share your tasting notes. Claude pulls them directly from your CellarTracker account.
