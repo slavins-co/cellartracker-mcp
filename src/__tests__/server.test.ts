@@ -6,9 +6,19 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { createServer, formatScores, wineUrl, scoresRecord, toWineRow, clampOffset, clampLimit, paginationFooter } from "../server.js";
+import { createServer, communityScore, formatScores, wineUrl, scoresRecord, toWineRow, clampOffset, clampLimit, paginationFooter } from "../server.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+describe("communityScore", () => {
+  it("treats blank and every zero spelling as missing", () => {
+    for (const v of [undefined, "", "  ", "0", "0.0", "0.00", " 0.0 "]) expect(communityScore(v)).toBeUndefined();
+  });
+  it("keeps real scores as written", () => {
+    expect(communityScore("90")).toBe("90");
+    expect(communityScore(" 89.5 ")).toBe("89.5");
+  });
+});
 
 describe("scoresRecord", () => {
   it("returns a numeric record rounded to 1 decimal", () => {
@@ -442,7 +452,7 @@ const FIXTURES: Record<string, string> = {
     ["iWine", "TastingDate", "Wine", "Vintage", "Color", "Rating", "TastingNotes", "CScore", "EventTitle"],
     [
       { iWine: "101", TastingDate: "3/2/2026", Wine: "Château Alpha", Vintage: "2018", Color: "Red", Rating: "92", TastingNotes: "Lovely", CScore: "90", EventTitle: "Dinner" },
-      { iWine: "102", TastingDate: "1/15/2026", Wine: "Domaine Beta", Vintage: "2020", Rating: "88" },
+      { iWine: "102", TastingDate: "1/15/2026", Wine: "Domaine Beta", Vintage: "2020", Rating: "88", CScore: "0.0" },
     ]
   ),
   Tag: csv(
@@ -877,6 +887,18 @@ describe("structured output — data tools (fixture cache)", () => {
     const sc = r.structuredContent as { total: number; count: number };
     expect(sc.total).toBe(2);
     expect(sc.count).toBe(2);
+  });
+
+  it("tasting-notes omits a 0.0 community score in text and structured output", async () => {
+    const r = await call("tasting-notes", {});
+    const text = textOf(r);
+    expect(text).toContain("Community: 90");
+    expect(text).not.toContain("0.0");
+    const rows = (r.structuredContent as { rows: { wine: string; community?: string }[] }).rows;
+    const beta = rows.find((x) => x.wine === "Domaine Beta");
+    expect(beta).toBeDefined();
+    expect(beta!.community).toBeUndefined();
+    expect(rows.find((x) => x.wine === "Château Alpha")!.community).toBe("90");
   });
 
   it("tasting-notes paginates with max_results + offset", async () => {
