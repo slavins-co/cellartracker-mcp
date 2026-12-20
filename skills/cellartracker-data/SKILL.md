@@ -130,7 +130,7 @@ The most commonly relevant scores (full list in schema reference):
 
 The Availability table provides the richest maturity data. Key fields:
 
-- `BeginConsume` / `EndConsume`: Consensus or personal drinking window (date format: `M/D/YYYY` or `YYYY`)
+- `BeginConsume` / `EndConsume`: Consensus or personal drinking window (a year, or a slash date in the account's order, M/D/YYYY or D/M/YYYY; see the schema reference)
 - `Source`: Where the window comes from — `Personal`, `Community`, or a professional reviewer name
 - `Available`: Bottle-count pacing index showing consumption progress within the listed window. Formula: `(days into window / total window days) * (on hand + pending + consumed) - actual consumed`. Measured in bottles; scales with inventory size. Negative = drinking faster than pace, or window not yet open; 0 = on pace; positive up to remaining bottles = roughly bottles left at window close. Above remaining bottles = window ended with bottles left (CT adds a growing +100 penalty). The same index computed on different aging curves appears in `Bell`, `Linear`, `Early`, `Late`, `Fast`, `TwinPeak`, `Simple` columns, with `Available` showing the type-assigned curve. See https://support.cellartracker.com/article/28-ready-to-drink-report for full details.
 - `Bell` / `Linear` / `Early` / `Late` / `Fast` / `TwinPeak` / `Simple`: The same drinkability index computed on different aging curves; `Available` always equals the curve assigned by wine type.

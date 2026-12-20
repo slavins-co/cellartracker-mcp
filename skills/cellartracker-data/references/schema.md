@@ -127,7 +127,7 @@ User tasting notes and community context.
 | Vineyard | str | Vineyard |
 | Country / Region / SubRegion / Appellation | str | Geography |
 | Color | str | Color |
-| TastingDate | str | Date tasted (M/D/YYYY format) |
+| TastingDate | str | Date tasted (slash date, see Date order below) |
 | Defective | str | "True" / "False" — was the bottle flawed? |
 | fAllowComments | str | Whether comments are enabled |
 | Views | int | Number of views on CT |
@@ -157,7 +157,7 @@ Every purchase ever made, including gifts.
 |---|---|---|
 | iWine | int | Wine ID (join key) |
 | iPurchase | int | Unique purchase ID |
-| PurchaseDate | str | Purchase date (M/D/YYYY) |
+| PurchaseDate | str | Purchase date (slash date) |
 | DeliveryDate | str | Delivery date |
 | StoreName | str | Retailer / source (e.g., "LastBottle", "Wine.com", "Unknown") |
 | Currency | str | Currency code |
@@ -191,7 +191,7 @@ Every bottle opened/consumed.
 | iConsumed | int | Unique consumption ID |
 | iWine | int | Wine ID (join key) |
 | Type | str | Wine type |
-| Consumed | str | Consumption date (M/D/YYYY) |
+| Consumed | str | Consumption date (slash date) |
 | ConsumedYear / ConsumedQuarter / ConsumedMonth / ConsumedDay / ConsumedWeekday | various | Parsed date components |
 | Size / SortSize | str/int | Bottle format |
 | ShortType | str | How consumed: "Drank", "Drank family", "Gave away", "Traded" |
@@ -255,8 +255,8 @@ Each professional source provides its own begin/end window:
 ### Consensus Window
 | Column | Type | Description |
 |---|---|---|
-| BeginConsume | str | Consensus start (date: M/D/YYYY or year) |
-| EndConsume | str | Consensus end (date: M/D/YYYY or year) |
+| BeginConsume | str | Consensus start (slash date or year) |
+| EndConsume | str | Consensus end (slash date or year) |
 | Source | str | Where consensus window comes from: "Personal", "Community", or reviewer name |
 
 ### Professional Scores (Extended)
@@ -357,3 +357,7 @@ Same schema as Purchase table. Only populated when bottles are ordered but not y
 - **CT scores are often long decimals**: e.g., `88.7777777777778` — always round for display
 - **Locale hierarchy**: Country > Region > SubRegion > Appellation. Not all levels always populated.
 - **HTML entities in notes**: ConsumptionNote may contain HTML entities (e.g., `&#65532;`) — ignore or strip
+
+## Date order
+
+CellarTracker writes slash dates in the account's own display setting: M/D/YYYY for US-format accounts, D/M/YYYY for day-first (UK/European) accounts. One value such as `10/12/2026` can't be read on its own. The MCP server's `loadTable()` works out the order per table (a first number above 12 means day-first, a second number above 12 means month-first), falls back to the other cached tables from the same account when a table can't decide, and defaults to M/D/YYYY. It then rewrites every slash date to YYYY-MM-DD, so tool output always shows ISO dates. When reading a raw CSV directly, apply the same rule.

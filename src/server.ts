@@ -1066,7 +1066,7 @@ export function createServer(): McpServer {
       if (color) filters.Color = color;
       let results = search(consumedRows, filters);
 
-      // Date range filter on Consumed column (M/D/YYYY → YYYY-MM-DD for comparison)
+      // Date range filter on Consumed column (ISO after loadTable normalizes it)
       if (date_from) {
         results = results.filter((r) => toIsoDate(r.Consumed) >= date_from);
       }
@@ -1156,7 +1156,7 @@ export function createServer(): McpServer {
         });
       }
 
-      // Sort by tasting date descending (M/D/YYYY → YYYY-MM-DD for comparison)
+      // Sort by tasting date descending (ISO after loadTable normalizes it)
       results.sort((a, b) => toIsoDate(b.TastingDate).localeCompare(toIsoDate(a.TastingDate)));
 
       const total = results.length;

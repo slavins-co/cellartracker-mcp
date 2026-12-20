@@ -1,5 +1,12 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
+  detectDateOrder,
+  loadTable,
+  normalizeSlashDates,
+  resolveDateOrder,
   aggregate,
   parseCsv,
   search,
@@ -246,6 +253,17 @@ describe("toIsoDate", () => {
     expect(toIsoDate("12/25/2023")).toBe("2023-12-25");
   });
 
+  it("rejects impossible dates instead of passing them on (#168)", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    // A day-first 31/03/2026 read month-first used to become "2026-31-03",
+    // which sorts after every real date and slips through date_from filters.
+    expect(toIsoDate("31/03/2026")).toBe("");
+    expect(toIsoDate("2026-31-03")).toBe("");
+    expect(toIsoDate("2/30/2026")).toBe("");
+    expect(toIsoDate("2/29/2024")).toBe("2024-02-29");
+    spy.mockRestore();
+  });
+
   describe("date-parse warning", () => {
     afterEach(() => {
       vi.restoreAllMocks();
@@ -304,6 +322,7 @@ describe("windowYear", () => {
   it("parses a bare year", () => expect(windowYear("2028")).toBe(2028));
   it("parses M/D/YYYY", () => expect(windowYear("12/31/2028")).toBe(2028));
   it("parses YYYY-MM-DD", () => expect(windowYear("2028-12-31")).toBe(2028));
+  it("parses a day-first D/M/YYYY", () => expect(windowYear("31/12/2028")).toBe(2028));
   it("returns null for empty, whitespace, undefined and garbage", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     expect(windowYear("")).toBeNull();
@@ -957,5 +976,123 @@ describe("bottleDetails", () => {
 
   it("returns [] for empty input", () => {
     expect(bottleDetails([], {})).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Day-first vs month-first exports (#168)
+// ---------------------------------------------------------------------------
+
+const purchaseCsv = (dates: string[]) =>
+  "iWine,Wine,PurchaseDate,DeliveryDate\n" +
+  dates.map((d, i) => `${i + 1},Wine ${i + 1},${d},${d}`).join("\n") + "\n";
+
+describe("detectDateOrder", () => {
+  it("reads a first number above 12 as day-first", () => {
+    const rows = parseCsv(purchaseCsv(["10/12/2026", "31/03/2026", "5/1/2026"]));
+    expect(detectDateOrder(rows)).toBe("DMY");
+  });
+
+  it("reads a second number above 12 as month-first", () => {
+    const rows = parseCsv(purchaseCsv(["10/12/2026", "3/31/2026", "5/1/2026"]));
+    expect(detectDateOrder(rows)).toBe("MDY");
+  });
+
+  it("returns null when every value is ambiguous", () => {
+    expect(detectDateOrder(parseCsv(purchaseCsv(["10/12/2026", "1/2/2025"])))).toBeNull();
+    expect(detectDateOrder([])).toBeNull();
+  });
+
+  it("returns null and warns when a table holds both kinds of evidence", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(detectDateOrder(parseCsv(purchaseCsv(["31/03/2026", "3/31/2026"])))).toBeNull();
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
+
+  it("ignores ISO dates, years and non-date text", () => {
+    const rows: Row[] = [{ a: "2026-12-10", b: "2028", c: "Wine 13/14", d: "" }];
+    expect(detectDateOrder(rows)).toBeNull();
+  });
+});
+
+describe("normalizeSlashDates", () => {
+  it("rewrites day-first dates to ISO", () => {
+    const rows = parseCsv(purchaseCsv(["10/12/2026", "31/3/2026"]));
+    normalizeSlashDates(rows, "DMY");
+    expect(rows.map((r) => r.PurchaseDate)).toEqual(["2026-12-10", "2026-03-31"]);
+    expect(rows[0].DeliveryDate).toBe("2026-12-10");
+  });
+
+  it("rewrites month-first dates to ISO", () => {
+    const rows = parseCsv(purchaseCsv(["10/12/2026", "3/31/2026"]));
+    normalizeSlashDates(rows, "MDY");
+    expect(rows.map((r) => r.PurchaseDate)).toEqual(["2026-10-12", "2026-03-31"]);
+  });
+
+  it("leaves values impossible in the chosen order untouched", () => {
+    const rows = parseCsv(purchaseCsv(["31/03/2026"]));
+    normalizeSlashDates(rows, "MDY");
+    expect(rows[0].PurchaseDate).toBe("31/03/2026");
+  });
+
+  it("leaves non-date columns alone", () => {
+    const rows: Row[] = [{ Wine: "Cuvée 1/2", Vintage: "2019", PurchaseDate: "1/2/2026" }];
+    normalizeSlashDates(rows, "DMY");
+    expect(rows[0]).toEqual({ Wine: "Cuvée 1/2", Vintage: "2019", PurchaseDate: "2026-02-01" });
+  });
+});
+
+describe("resolveDateOrder and loadTable", () => {
+  let dir = "";
+  afterEach(() => {
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+    dir = "";
+  });
+  const write = (name: string, csv: string) => {
+    if (!dir) dir = fs.mkdtempSync(path.join(os.tmpdir(), "ct-dates-"));
+    const p = path.join(dir, name);
+    fs.writeFileSync(p, csv);
+    return p;
+  };
+
+  it("loads a day-first export as the dates the website shows", () => {
+    // The issue's repro: a purchase dated 10 December 2026 on a UK account.
+    const p = write("Purchase_latest.csv", purchaseCsv(["10/12/2026", "31/03/2026", "25/4/2026"]));
+    const rows = loadTable(p);
+    expect(rows.map((r) => r.PurchaseDate)).toEqual(["2026-12-10", "2026-03-31", "2026-04-25"]);
+    // Sorting and date_from filtering now behave.
+    const after = rows.filter((r) => toIsoDate(r.PurchaseDate) >= "2026-06-01");
+    expect(after.map((r) => r.iWine)).toEqual(["1"]);
+  });
+
+  it("loads a month-first export unchanged in meaning", () => {
+    const p = write("Purchase_latest.csv", purchaseCsv(["12/10/2026", "3/31/2026"]));
+    expect(loadTable(p).map((r) => r.PurchaseDate)).toEqual(["2026-12-10", "2026-03-31"]);
+  });
+
+  it("settles an ambiguous table from a sibling table of the same account", () => {
+    write("Purchase_latest.csv", purchaseCsv(["31/03/2026", "1/2/2026"]));
+    const pending = write("Pending_latest.csv", purchaseCsv(["10/12/2026"]));
+    expect(loadTable(pending)[0].PurchaseDate).toBe("2026-12-10");
+  });
+
+  it("settles a month-first ambiguous table from a sibling too", () => {
+    write("Consumed_latest.csv", "iWine,Consumed\n1,3/31/2026\n");
+    const pending = write("Pending_latest.csv", purchaseCsv(["10/12/2026"]));
+    expect(loadTable(pending)[0].PurchaseDate).toBe("2026-10-12");
+  });
+
+  it("falls back to month-first when nothing decides it", () => {
+    write("List_latest.csv", "iWine,Wine\n1,No dates here\n");
+    const pending = write("Pending_latest.csv", purchaseCsv(["10/12/2026"]));
+    expect(loadTable(pending)[0].PurchaseDate).toBe("2026-10-12");
+    expect(resolveDateOrder([])).toBe("MDY");
+  });
+
+  it("ignores timestamped history files when looking at siblings", () => {
+    write("Purchase_20260101_120000.csv", purchaseCsv(["31/03/2026"]));
+    const pending = write("Pending_latest.csv", purchaseCsv(["10/12/2026"]));
+    expect(loadTable(pending)[0].PurchaseDate).toBe("2026-10-12");
   });
 });
