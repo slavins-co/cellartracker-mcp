@@ -1083,6 +1083,15 @@ describe("resolveDateOrder and loadTable", () => {
     expect(loadTable(pending)[0].PurchaseDate).toBe("2026-10-12");
   });
 
+  it("prefers user-entered tables over Availability windows", () => {
+    // Availability sorts first alphabetically; its window dates must not
+    // outvote a day-first Purchase table.
+    write("Availability_latest.csv", "iWine,BeginConsume,EndConsume\n1,1/1/2027,12/31/2030\n");
+    write("Purchase_latest.csv", purchaseCsv(["31/03/2026"]));
+    const pending = write("Pending_latest.csv", purchaseCsv(["10/12/2026"]));
+    expect(loadTable(pending)[0].PurchaseDate).toBe("2026-12-10");
+  });
+
   it("falls back to month-first when nothing decides it", () => {
     write("List_latest.csv", "iWine,Wine\n1,No dates here\n");
     const pending = write("Pending_latest.csv", purchaseCsv(["10/12/2026"]));

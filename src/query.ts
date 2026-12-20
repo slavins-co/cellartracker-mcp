@@ -52,6 +52,9 @@ export type DateOrder = "MDY" | "DMY";
 
 const SLASH_DATE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/;
 
+/** The mixed-order warning prints once per process, not on every load. */
+let warnedMixedOrder = false;
+
 /**
  * Infer a table's date order from its slash-formatted values. CellarTracker
  * exports dates in the account's display setting, the same for every column
@@ -73,16 +76,32 @@ export function detectDateOrder(rows: Row[]): DateOrder | null {
     }
   }
   if (dayFirst && monthFirst) {
-    console.error(
-      "Warning: a table mixes day-first and month-first dates; reading them as M/D/YYYY " +
-        "(values impossible in that order are treated as unknown)."
-    );
+    if (!warnedMixedOrder) {
+      warnedMixedOrder = true;
+      console.error(
+        "Warning: a table mixes day-first and month-first dates; its date order comes " +
+          "from the other cached tables instead (values impossible in that order are " +
+          "treated as unknown)."
+      );
+    }
     return null;
   }
   if (dayFirst) return "DMY";
   if (monthFirst) return "MDY";
   return null;
 }
+
+/**
+ * Tables whose dates are dates the user entered (purchases, deliveries,
+ * consumption, tastings), so they follow the account setting for certain.
+ * Tried first. Other tables, Availability's drinking windows among them,
+ * come after: nothing yet confirms those follow the setting too.
+ */
+const SIBLING_PRIORITY = ["Purchase", "Consumed", "Notes", "Bottles", "Pending"];
+const siblingRank = (name: string) => {
+  const i = SIBLING_PRIORITY.indexOf(name.replace(/_latest\.csv$/, ""));
+  return i === -1 ? SIBLING_PRIORITY.length : i;
+};
 
 /** Detected order per sibling cache file, keyed on path + mtime. */
 const siblingOrderCache = new Map<string, DateOrder | null>();
@@ -103,7 +122,8 @@ export function resolveDateOrder(rows: Row[], csvPath?: string): DateOrder {
     const self = path.basename(csvPath);
     let names: string[] = [];
     try {
-      names = fs.readdirSync(dir).filter((f) => f.endsWith("_latest.csv") && f !== self).sort();
+      names = fs.readdirSync(dir).filter((f) => f.endsWith("_latest.csv") && f !== self)
+        .sort((a, b) => siblingRank(a) - siblingRank(b) || a.localeCompare(b));
     } catch {
       names = [];
     }
