@@ -296,12 +296,12 @@ const SHARED_EXPORT_IDLE_MS = 48 * 3600 * 1000;
  * Delete the exports that versions before per-account directories left in the
  * cache root. Nothing in this version reads them, and they hold the user's cellar.
  *
- * Only tables in `exported` go: copies of one this account can't export any
- * more (Availability, once a subscription lapses) can't be downloaded again.
- * And nothing goes while the root is still being written to, since an older
- * install would lose files in the middle of its own export.
+ * Subscription tables stay: once a subscription lapses they can't be downloaded
+ * again, and nothing records which account an old file came from. And nothing
+ * goes while the root is still being written to, since an older install would
+ * lose files in the middle of its own export.
  */
-function removeOldSharedExports(accountDir: string, exported: Record<string, string>): void {
+function removeOldSharedExports(accountDir: string): void {
   // Only an account directory has the cache root as its parent.
   if (!ACCOUNT_DIR.test(path.basename(accountDir))) return;
   const root = path.dirname(accountDir);
@@ -316,7 +316,7 @@ function removeOldSharedExports(accountDir: string, exported: Record<string, str
     return;
   }
   for (const f of files) {
-    if (!Object.hasOwn(exported, tableOfCsv(f)!)) continue;
+    if (isSubscriptionTable(tableOfCsv(f)!)) continue;
     try {
       fs.unlinkSync(path.join(root, f));
     } catch {
@@ -420,7 +420,7 @@ export async function exportAll(
     const p = paths[i];
     if (p !== null) results[tableNames[i]] = p;
   }
-  removeOldSharedExports(cacheDir, results);
+  removeOldSharedExports(cacheDir);
   return results;
 }
 

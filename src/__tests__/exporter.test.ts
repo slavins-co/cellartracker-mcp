@@ -265,19 +265,21 @@ describe("old shared exports are removed after an account's export", () => {
     expect(rootFiles()).toEqual([...OLD].sort());
   });
 
-  it("keeps old copies of a table this account can't export, which can't be downloaded again", async () => {
+  it.each([
+    ["this account can't export it", "<html><body>This requires a CellarTracker Subscription.</body></html>"],
+    ["this account can, since the copies may be another's", "iWine,Wine\n123,Test\n"],
+  ])("keeps old Availability copies when %s", async (_case, availabilityBody) => {
     const kept = ["Availability_20260101_120000.csv", "Availability_20260102_120000.csv"];
     seedOld([...OLD, ...kept]);
     vi.stubGlobal("fetch", vi.fn(async (url: string | URL) =>
       new Response(
         new URL(String(url)).searchParams.get("Table") === "Availability"
-          ? "<html><body>This requires a CellarTracker Subscription.</body></html>"
+          ? availabilityBody
           : "iWine,Wine\n123,Test\n",
         { status: 200, headers: { "content-type": "text/csv; charset=utf-8" } }
       )
     ));
-    const paths = await exportAll("user", "pass", accountDir());
-    expect(paths.Availability).toBeUndefined();
+    await exportAll("user", "pass", accountDir());
     expect(rootFiles()).toEqual(kept);
   });
 
