@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   detectDateOrder,
+  loadDatedTable,
   loadTable,
   normalizeSlashDates,
   resolveDateOrder,
@@ -1003,11 +1004,23 @@ describe("detectDateOrder", () => {
     expect(detectDateOrder([])).toBeNull();
   });
 
-  it("returns null and warns when a table holds both kinds of evidence", () => {
+  it("returns null and warns on a tie between both kinds of evidence", () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(detectDateOrder(parseCsv(purchaseCsv(["31/03/2026", "3/31/2026"])))).toBeNull();
     expect(spy).toHaveBeenCalledTimes(1);
     spy.mockRestore();
+  });
+
+  it("goes with the majority when a stray value conflicts", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(detectDateOrder(parseCsv(purchaseCsv(["31/03/2026", "25/4/2026", "3/31/2026"])))).toBe("DMY");
+    expect(detectDateOrder(parseCsv(purchaseCsv(["31/03/2026", "4/25/2026", "3/31/2026"])))).toBe("MDY");
+    spy.mockRestore();
+  });
+
+  it("gives dates impossible in both orders no weight", () => {
+    expect(detectDateOrder(parseCsv(purchaseCsv(["13/13/2026", "30/2/2026"])))).toBeNull();
+    expect(detectDateOrder(parseCsv(purchaseCsv(["13/13/2026", "31/03/2026"])))).toBe("DMY");
   });
 
   it("ignores ISO dates, years and non-date text", () => {
@@ -1121,7 +1134,31 @@ describe("resolveDateOrder and loadTable", () => {
     write("List_latest.csv", "iWine,Wine\n1,No dates here\n");
     const pending = write("Pending_latest.csv", purchaseCsv(["10/12/2026"]));
     expect(loadTable(pending)[0].PurchaseDate).toBe("2026-10-12");
-    expect(resolveDateOrder([])).toBe("MDY");
+    expect(resolveDateOrder([])).toEqual({ order: "MDY", assumed: true });
+  });
+
+  it("notes an assumed order only when it could change a date", () => {
+    const note = (dates: string[]) =>
+      loadDatedTable(write("Pending_latest.csv", purchaseCsv(dates))).dateNote;
+    expect(note(["10/12/2026"])).toContain("read as month-first");
+    // Settled by the table itself, the same day either way, or already ISO.
+    expect(note(["10/12/2026", "31/3/2026"])).toBeNull();
+    expect(note(["5/5/2026", ""])).toBeNull();
+    expect(note(["2026-12-10"])).toBeNull();
+  });
+
+  it("does not note an order settled by a sibling of user-entered dates", () => {
+    write("Purchase_latest.csv", purchaseCsv(["31/03/2026"]));
+    const pending = write("Pending_latest.csv", purchaseCsv(["10/12/2026"]));
+    expect(loadDatedTable(pending).dateNote).toBeNull();
+  });
+
+  it("still notes an order that only drinking windows suggest", () => {
+    write("Availability_latest.csv", "iWine,EndConsume\n1,31/12/2030\n");
+    const pending = write("Pending_latest.csv", purchaseCsv(["10/12/2026"]));
+    const { rows, dateNote } = loadDatedTable(pending);
+    expect(rows[0].PurchaseDate).toBe("2026-12-10");
+    expect(dateNote).toContain("read as day-first");
   });
 
   it("ignores files that are not CellarTracker tables", () => {

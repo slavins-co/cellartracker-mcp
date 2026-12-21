@@ -342,7 +342,7 @@ describe("bottle-details tool", () => {
   );
 
   it("reads the Bottles table, not List/Inventory", () => {
-    expect(block).toMatch(/loadTable\(paths\.Bottles\)/);
+    expect(block).toMatch(/load(Dated)?Table\(paths\.Bottles\)/);
   });
 
   it("delegates filtering/sorting to the bottleDetails query helper", () => {
@@ -862,6 +862,36 @@ describe("structured output — data tools (fixture cache)", () => {
     } finally {
       fs.writeFileSync(file, FIXTURES.Consumed);
     }
+  });
+
+  it("says when the date order was assumed, in text and structured output", async () => {
+    const saved = fs.mkdtempSync(path.join(os.tmpdir(), "ct-assumed-"));
+    process.env.CT_CACHE_DIR = saved;
+    try {
+      const dates: Record<string, string> = {
+        Purchase: "PurchaseDate,DeliveryDate,Delivered\n1,10/12/2026,10/12/2026,True",
+        Pending: "PurchaseDate\n1,10/12/2026",
+        Consumed: "Consumed\n1,5/11/2026",
+        Notes: "TastingDate\n1,5/11/2026",
+        Bottles: "BottleState,ConsumptionDate\n1,0,5/11/2026",
+      };
+      for (const table of Object.keys(FIXTURES)) {
+        fs.writeFileSync(path.join(saved, `${table}_latest.csv`), `iWine,${dates[table] ?? "Wine\n1,Alpha"}\n`);
+      }
+      for (const tool of ["purchase-history", "recent-deliveries", "incoming-orders", "bottle-details", "consumption-history", "tasting-notes"]) {
+        const r = await call(tool, {});
+        expect(r.isError, tool).toBeFalsy();
+        expect(JSON.stringify(r.content), tool).toContain("read as month-first");
+        expect((r.structuredContent as { dateNote?: string }).dateNote, tool).toContain("read as month-first");
+      }
+      const empty = await call("consumption-history", { date_from: "2026-10-01" });
+      expect(JSON.stringify(empty.content)).toContain("read as month-first");
+    } finally {
+      process.env.CT_CACHE_DIR = tmpDir;
+      fs.rmSync(saved, { recursive: true, force: true });
+    }
+    const settled = await call("consumption-history", {});
+    expect((settled.structuredContent as { dateNote?: string }).dateNote).toBeUndefined();
   });
 
   it("consumption-history offset beyond the total returns a non-misleading message", async () => {
