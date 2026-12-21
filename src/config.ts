@@ -160,7 +160,8 @@ export function clearUserData(opts: { credentials: boolean; cache: boolean }): C
     );
     const isTableCsv = (f: string): boolean => tablePatterns.some((re) => re.test(f));
     // Every account's directory, plus the root itself, where versions before
-    // per-account directories kept their exports.
+    // per-account directories kept their exports. The directories stay: an
+    // export in progress still has to write into one.
     const accountDirs = listDir(root).filter((f) => ACCOUNT_DIR.test(f));
     for (const dir of [root, ...accountDirs.map((d) => path.join(root, d))]) {
       for (const f of listDir(dir)) {
@@ -171,13 +172,6 @@ export function clearUserData(opts: { credentials: boolean; cache: boolean }): C
         } catch {
           // Ignore individual removal errors
         }
-      }
-    }
-    for (const d of accountDirs) {
-      try {
-        fs.rmdirSync(path.join(root, d)); // only succeeds when empty
-      } catch {
-        // Something else is in there: leave it
       }
     }
   }

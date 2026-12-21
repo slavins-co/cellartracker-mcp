@@ -932,6 +932,14 @@ describe("structured output — data tools (fixture cache)", () => {
     }
   });
 
+  it("recent-deliveries counts its default 30 days back from date_to", async () => {
+    for (const args of [{ date_to: "2026-06-30" }, { date_from: "", date_to: "2026-06-30" }]) {
+      const r = await call("recent-deliveries", args);
+      expect(textOf(r)).toContain("Deliveries 2026-05-31 to 2026-06-30");
+      expect((r.structuredContent as { total: number }).total).toBe(1);
+    }
+  });
+
   it("treats an empty date bound as not given", async () => {
     for (const tool of ["purchase-history", "recent-deliveries", "consumption-history"]) {
       const none = await call(tool, {});

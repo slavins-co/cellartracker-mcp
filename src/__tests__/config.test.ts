@@ -284,7 +284,13 @@ describe("clearUserData", () => {
     }
 
     expect(clearUserData({ credentials: false, cache: true }).cacheFilesRemoved).toBe(3);
-    expect(fs.readdirSync(root)).toHaveLength(0);
+    expect(fs.readdirSync(root, { recursive: true }).map(String).filter((f) => f.endsWith(".csv"))).toEqual([]);
+  });
+
+  it("leaves account directories in place, so an export in progress can still write", () => {
+    const alice = getCacheDir("alice");
+    clearUserData({ credentials: false, cache: true });
+    expect(() => fs.writeFileSync(path.join(alice, "List_latest.csv"), "data")).not.toThrow();
   });
 
   it("leaves unrelated files and directories that sit beside or inside account directories", () => {

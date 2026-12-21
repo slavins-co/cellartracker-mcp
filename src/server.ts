@@ -793,7 +793,7 @@ export function createServer(): McpServer {
         "DeliveryDate. Defaults to the last 30 days. Use this for 'what just " +
         "landed', unlike purchase-history which keys on order date.",
       inputSchema: {
-        date_from: dateBound("Start delivery date (YYYY-MM-DD). Defaults to 30 days ago."),
+        date_from: dateBound("Start delivery date (YYYY-MM-DD). Defaults to 30 days before date_to."),
         date_to: dateBound("End delivery date (YYYY-MM-DD). Defaults to today."),
         store: z.string().optional().describe("Store name filter"),
       },
@@ -806,8 +806,8 @@ export function createServer(): McpServer {
 
       const today = new Date();
       const iso = (d: Date) => d.toISOString().slice(0, 10);
-      const from = date_from || iso(new Date(today.getTime() - 30 * 864e5));
       const to = date_to || iso(today);
+      const from = date_from || iso(new Date(Date.parse(to) - 30 * 864e5));
 
       const scoped = store ? search(purchaseRows, { StoreName: store }) : purchaseRows;
       const summary = deliverySummary(scoped, from, to);
