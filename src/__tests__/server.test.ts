@@ -6,9 +6,22 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Ajv2020 } from "ajv/dist/2020.js";
+import { getCacheDir } from "../config.js";
 import { createServer, communityScore, formatScores, wineUrl, scoresRecord, toWineRow, clampOffset, clampLimit, paginationFooter } from "../server.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+/** The cache directory of the account every fixture uses, inside the given CT_CACHE_DIR. */
+function accountDir(root: string): string {
+  const prev = process.env.CT_CACHE_DIR;
+  process.env.CT_CACHE_DIR = root;
+  try {
+    return getCacheDir("test-user");
+  } finally {
+    if (prev === undefined) delete process.env.CT_CACHE_DIR;
+    else process.env.CT_CACHE_DIR = prev;
+  }
+}
 
 describe("communityScore", () => {
   it("treats blank and every zero spelling as missing", () => {
@@ -507,7 +520,7 @@ describe("structured output — data tools (fixture cache)", () => {
     for (const k of ["CT_CACHE_DIR", "CT_USERNAME", "CT_PASSWORD"]) savedEnv[k] = process.env[k];
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ct-fixture-"));
     for (const [table, body] of Object.entries(FIXTURES)) {
-      fs.writeFileSync(path.join(tmpDir, `${table}_latest.csv`), body, "utf-8");
+      fs.writeFileSync(path.join(accountDir(tmpDir), `${table}_latest.csv`), body, "utf-8");
     }
     process.env.CT_CACHE_DIR = tmpDir;
     // Set creds so ensureFresh has them (never used — cache is fresh) and so the
@@ -665,17 +678,17 @@ describe("structured output — data tools (fixture cache)", () => {
     const prev = process.env.CT_CACHE_DIR;
     try {
       for (const [table, body] of Object.entries(FIXTURES)) {
-        fs.writeFileSync(path.join(dir, `${table}_latest.csv`), body, "utf-8");
+        fs.writeFileSync(path.join(accountDir(dir), `${table}_latest.csv`), body, "utf-8");
       }
       fs.writeFileSync(
-        path.join(dir, "List_latest.csv"),
+        path.join(accountDir(dir), "List_latest.csv"),
         csv(["iWine", "Wine", "Vintage", "Quantity", "Color"], [
           { iWine: "301", Wine: "Availability Only Red", Vintage: "2015", Quantity: "1", Color: "Red" },
         ]),
         "utf-8"
       );
       fs.writeFileSync(
-        path.join(dir, "Availability_latest.csv"),
+        path.join(accountDir(dir), "Availability_latest.csv"),
         csv(["iWine", "BeginConsume", "EndConsume", "Source", "Available"], [
           { iWine: "301", BeginConsume: "1/1/2024", EndConsume: "12/31/2031", Source: "CellarTracker", Available: "-0.92" },
         ]),
@@ -709,7 +722,7 @@ describe("structured output — data tools (fixture cache)", () => {
     try {
       for (const [table, body] of Object.entries(FIXTURES)) {
         if (table === "Availability") continue;
-        fs.writeFileSync(path.join(dir, `${table}_latest.csv`), body, "utf-8");
+        fs.writeFileSync(path.join(accountDir(dir), `${table}_latest.csv`), body, "utf-8");
       }
       process.env.CT_CACHE_DIR = dir;
 
@@ -864,7 +877,7 @@ describe("structured output — data tools (fixture cache)", () => {
   });
 
   it("consumption-history leaves unknown dates out of a date_to-only query", async () => {
-    const file = path.join(tmpDir, "Consumed_latest.csv");
+    const file = path.join(accountDir(tmpDir), "Consumed_latest.csv");
     try {
       fs.writeFileSync(file, "iWine,Consumed,Wine\n1,3/31/2019,Old\n2,,Undated\n3,2/30/2026,Impossible\n");
       const r = await call("consumption-history", { date_to: "2020-12-31" });
@@ -887,7 +900,7 @@ describe("structured output — data tools (fixture cache)", () => {
         Availability: "BeginConsume,EndConsume\n1,5/1/2025,6/1/2035",
       };
       for (const table of Object.keys(FIXTURES)) {
-        fs.writeFileSync(path.join(saved, `${table}_latest.csv`), `iWine,${dates[table] ?? "Wine\n1,Alpha"}\n`);
+        fs.writeFileSync(path.join(accountDir(saved), `${table}_latest.csv`), `iWine,${dates[table] ?? "Wine\n1,Alpha"}\n`);
       }
       for (const tool of ["search-cellar", "drinking-recommendations", "purchase-history", "recent-deliveries", "incoming-orders", "bottle-details", "consumption-history", "tasting-notes"]) {
         const r = await call(tool, {});
@@ -903,6 +916,38 @@ describe("structured output — data tools (fixture cache)", () => {
     }
     const settled = await call("consumption-history", {});
     expect((settled.structuredContent as { dateNote?: string }).dateNote).toBeUndefined();
+  });
+
+  it("rejects malformed date bounds instead of returning wrong results (#174)", async () => {
+    for (const tool of ["purchase-history", "recent-deliveries", "consumption-history"]) {
+      for (const field of ["date_from", "date_to"]) {
+        for (const bad of ["2026-6-1", "01/06/2026", "June 2026", "2026-02-30", "2026-06-01T00:00:00Z"]) {
+          const r = await call(tool, { [field]: bad });
+          expect(r.isError, `${tool} ${field}=${bad}`).toBe(true);
+          expect(JSON.stringify(r.content)).toContain("YYYY-MM-DD");
+        }
+        const ok = await call(tool, { [field]: "2024-02-29" });
+        expect(ok.isError, `${tool} ${field}`).toBeFalsy();
+      }
+    }
+  });
+
+  it("recent-deliveries counts its default 30 days back from date_to", async () => {
+    for (const args of [{ date_to: "2026-06-30" }, { date_from: "", date_to: "2026-06-30" }]) {
+      const r = await call("recent-deliveries", args);
+      expect(textOf(r)).toContain("Deliveries 2026-05-31 to 2026-06-30");
+      expect((r.structuredContent as { total: number }).total).toBe(1);
+    }
+  });
+
+  it("treats an empty date bound as not given", async () => {
+    for (const tool of ["purchase-history", "recent-deliveries", "consumption-history"]) {
+      const none = await call(tool, {});
+      const empty = await call(tool, { date_from: "", date_to: "" });
+      expect(empty.structuredContent, tool).toEqual(none.structuredContent);
+    }
+    const open = await call("recent-deliveries", { date_from: "2026-01-01", date_to: "" });
+    expect((open.structuredContent as { total: number }).total).toBeGreaterThan(0);
   });
 
   it("consumption-history offset beyond the total returns a non-misleading message", async () => {
@@ -1126,6 +1171,95 @@ describe("structured output — refresh-data (stubbed fetch)", () => {
     } finally {
       await Promise.all([client.close(), server.close()]);
     }
+  });
+});
+
+describe("switching accounts (issue #175)", () => {
+  const savedEnv: Record<string, string | undefined> = {};
+  let root: string;
+  let client: Client;
+  let server: ReturnType<typeof createServer>;
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeAll(async () => {
+    for (const k of ["CT_CACHE_DIR", "CT_USERNAME", "CT_PASSWORD"]) savedEnv[k] = process.env[k];
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "ct-accounts-"));
+    process.env.CT_CACHE_DIR = root;
+    process.env.CT_PASSWORD = "test-pass";
+    // An export left in the root by a version without per-account directories.
+    for (const table of Object.keys(FIXTURES)) {
+      fs.writeFileSync(path.join(root, `${table}_latest.csv`), "iWine,Wine\n1,Wine of nobody\n");
+    }
+    fetchMock = vi.fn(async (url: string | URL) => {
+      const user = new URL(String(url)).searchParams.get("User");
+      await new Promise((r) => setTimeout(r, 100)); // long enough for two exports to overlap
+      return new Response(`iWine,Wine,Quantity\n1,Wine of ${user},1\n`, {
+        status: 200,
+        headers: { "content-type": "text/csv; charset=utf-8" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    server = createServer();
+    client = new Client({ name: "test-client", version: "0.0.0" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([client.connect(ct), server.connect(st)]);
+  });
+
+  afterAll(async () => {
+    try {
+      await Promise.all([client.close(), server.close()]);
+    } finally {
+      vi.unstubAllGlobals();
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  const winesAs = async (username: string) => {
+    process.env.CT_USERNAME = username;
+    const r = await client.callTool({ name: "search-cellar", arguments: {} });
+    return (r.structuredContent as { wines: { wine: string }[] }).wines.map((w) => w.wine);
+  };
+
+  it("answers each account from its own export, and keeps both cached", async () => {
+    const tables = Object.keys(FIXTURES).length;
+    expect(await winesAs("alice")).toEqual(["Wine of alice"]);
+    expect(await winesAs("bob")).toEqual(["Wine of bob"]);
+    expect(fetchMock).toHaveBeenCalledTimes(tables * 2);
+    // Going back costs nothing: alice's export is still fresh.
+    expect(await winesAs("alice")).toEqual(["Wine of alice"]);
+    expect(fetchMock).toHaveBeenCalledTimes(tables * 2);
+  });
+
+  it("keeps two accounts apart when both refresh at once", async () => {
+    const asked = (user: string) => fetchMock.mock.calls.some(([url]) => String(url).includes(`User=${user}`));
+    const carol = winesAs("carol");
+    // The username is read when the call is handled, so switch only once carol's export has started.
+    await vi.waitFor(() => expect(asked("carol")).toBe(true));
+    const dave = winesAs("dave");
+    expect(await carol).toEqual(["Wine of carol"]);
+    expect(await dave).toEqual(["Wine of dave"]);
+  });
+
+  it("reports cache freshness for the current account only", async () => {
+    const freshness = async (username: string) => {
+      process.env.CT_USERNAME = username;
+      const content = resourceContentOf(await client.readResource({ uri: "cellartracker://meta/cache" }));
+      const body = JSON.parse(content.text ?? "{}") as { tables: Record<string, { lastModified: string | null }> };
+      return body.tables.List.lastModified;
+    };
+    await winesAs("alice");
+    expect(await freshness("alice")).not.toBeNull();
+    expect(await freshness("erin")).toBeNull();
+  });
+
+  it("does not write usernames into cache paths", () => {
+    const names = fs.readdirSync(root, { recursive: true }).map(String);
+    expect(names.some((n) => n.startsWith("account-"))).toBe(true);
+    expect(names.filter((n) => /alice|bob|carol|dave|erin/.test(n))).toEqual([]);
   });
 });
 

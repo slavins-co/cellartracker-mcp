@@ -2,6 +2,7 @@
  * Credential and path management for CellarTracker MCP.
  */
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -150,14 +151,7 @@ export function clearUserData(opts: { credentials: boolean; cache: boolean }): C
   }
 
   if (opts.cache) {
-    const cacheDir = process.env.CT_CACHE_DIR
-      ?? path.join(os.homedir(), ".cache", "cellartracker-mcp", "exports");
-    let files: string[];
-    try {
-      files = fs.readdirSync(cacheDir);
-    } catch {
-      files = [];
-    }
+    const root = getCacheRoot();
     // Only remove known table CSVs matching exporter.ts's exact naming
     // convention (`<Table>_YYYYMMDD_HHMMSS.csv` or `<Table>_latest.csv`) —
     // a shared CT_CACHE_DIR may hold unrelated same-prefix files that must survive.
@@ -165,13 +159,19 @@ export function clearUserData(opts: { credentials: boolean; cache: boolean }): C
       (t) => new RegExp(`^${t}_(\\d{8}_\\d{6}|latest)\\.csv$`)
     );
     const isTableCsv = (f: string): boolean => tablePatterns.some((re) => re.test(f));
-    for (const f of files) {
-      if (!isTableCsv(f)) continue;
-      try {
-        fs.unlinkSync(path.join(cacheDir, f));
-        result.cacheFilesRemoved++;
-      } catch {
-        // Ignore individual removal errors
+    // Every account's directory, plus the root itself, where versions before
+    // per-account directories kept their exports. The directories stay: an
+    // export in progress still has to write into one.
+    const accountDirs = listDir(root).filter((f) => ACCOUNT_DIR.test(f));
+    for (const dir of [root, ...accountDirs.map((d) => path.join(root, d))]) {
+      for (const f of listDir(dir)) {
+        if (!isTableCsv(f)) continue;
+        try {
+          fs.unlinkSync(path.join(dir, f));
+          result.cacheFilesRemoved++;
+        } catch {
+          // Ignore individual removal errors
+        }
       }
     }
   }
@@ -179,21 +179,38 @@ export function clearUserData(opts: { credentials: boolean; cache: boolean }): C
   return result;
 }
 
-/**
- * Return the cache directory for CSV exports.
- *
- * Default: ~/.cache/cellartracker-mcp/exports/
- * Override via CT_CACHE_DIR environment variable.
- */
-export function getCacheDir(): string {
-  const override = process.env.CT_CACHE_DIR;
-  const cacheDir = override
-    ? override
-    : path.join(os.homedir(), ".cache", "cellartracker-mcp", "exports");
+/** File names in a directory, or none if it can't be read. */
+function listDir(dir: string): string[] {
+  try {
+    return fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
 
-  fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
-  if (process.platform !== "win32") {
-    fs.chmodSync(cacheDir, 0o700);
+/** Root of the CSV cache: CT_CACHE_DIR, or ~/.cache/cellartracker-mcp/exports/. */
+function getCacheRoot(): string {
+  return process.env.CT_CACHE_DIR || path.join(os.homedir(), ".cache", "cellartracker-mcp", "exports");
+}
+
+const ACCOUNT_DIR = /^account-[0-9a-f]{16}$/;
+
+/**
+ * Return one account's directory inside the cache root, creating it if needed.
+ *
+ * Accounts never share files, so switching account, or running two installs
+ * signed in to different accounts, can't serve one account's wines as the
+ * other's (issue #175). The name is a hash, to keep the username off disk.
+ */
+export function getCacheDir(username: string): string {
+  const root = getCacheRoot();
+  const id = createHash("sha256").update(username).digest("hex").slice(0, 16);
+  const cacheDir = path.join(root, `account-${id}`);
+  for (const dir of [root, cacheDir]) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (process.platform !== "win32") {
+      fs.chmodSync(dir, 0o700);
+    }
   }
   return cacheDir;
 }

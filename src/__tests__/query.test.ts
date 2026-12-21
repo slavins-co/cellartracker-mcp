@@ -607,14 +607,23 @@ describe("spendSummary", () => {
     expect(result.recent).toHaveLength(10);
   });
 
-  it("skips rows with zero price", () => {
+  it("counts free bottles but keeps them out of the average price", () => {
     const rows = [
-      makePurchaseRow("Free Wine", "0", "1", "Gift", "1/1/2026"),
-      makePurchaseRow("Paid Wine", "25", "1", "Store", "2/1/2026"),
+      makePurchaseRow("Free Wine", "0", "2", "Gift", "1/1/2026"),
+      makePurchaseRow("Paid Wine", "50", "3", "Store", "2/1/2026"),
+      makePurchaseRow("Free Extra", "", "1", "Store", "2/1/2026"),
     ];
     const result = spendSummary(rows);
-    expect(result.total_spent).toBe(25);
-    expect(result.bottle_count).toBe(1);
+    expect(result.total_spent).toBe(150);
+    expect(result.bottle_count).toBe(6);
+    expect(result.avg_price).toBe(50);
+    expect(result.by_store).toEqual({ Store: { total: 150, count: 4 }, Gift: { total: 0, count: 2 } });
+  });
+
+  it("reports a zero average when every bottle was free", () => {
+    const result = spendSummary([makePurchaseRow("Free Wine", "0", "2", "Gift", "1/1/2026")]);
+    expect(result.bottle_count).toBe(2);
+    expect(result.avg_price).toBe(0);
   });
 
   it("sorts stores by total descending", () => {
