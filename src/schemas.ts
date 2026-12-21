@@ -93,7 +93,11 @@ export type TastingRow = z.infer<typeof tastingRowSchema>;
 
 // --- Per-tool output shapes (pass directly as registerTool's outputSchema) ---
 
+/** Present only when the export's date order had to be assumed. */
+const dateNoteField = z.string().optional();
+
 export const searchCellarShape = {
+  dateNote: dateNoteField,
   total: z.number(),
   offset: z.number(),
   count: z.number(),
@@ -112,6 +116,7 @@ export const drinkingRecommendationSchema = wineRowSchema.extend({
 export type DrinkingRecommendation = z.infer<typeof drinkingRecommendationSchema>;
 
 export const drinkingRecommendationsShape = {
+  dateNote: dateNoteField,
   recommendations: z.array(drinkingRecommendationSchema),
 };
 
@@ -127,9 +132,6 @@ export const cellarStatsShape = {
     })
     .optional(),
 };
-
-/** Present only when the export's date order had to be assumed. */
-const dateNoteField = z.string().optional();
 
 export const purchaseHistoryShape = {
   dateNote: dateNoteField,

@@ -86,10 +86,13 @@ function withDateNote<T extends Record<string, unknown>>(
  * only exports it to subscribers; without it, tools fall back to the List
  * table's own windows and CT score, and say so in `note`.
  */
-function loadAvailability(paths: Record<string, string>): { rows: Row[]; note: string | null } {
-  if (paths.Availability) return { rows: loadTable(paths.Availability), note: null };
+function loadAvailability(
+  paths: Record<string, string>
+): { rows: Row[]; note: string | null; dateNote: string | null } {
+  if (paths.Availability) return { ...loadDatedTable(paths.Availability), note: null };
   return {
     rows: [],
+    dateNote: null,
     note:
       "Note: CellarTracker exports the Availability table (professional scores and " +
       "drinkability index) only to accounts with an active CellarTracker subscription, " +
@@ -459,10 +462,10 @@ export function createServer(): McpServer {
           total === 0
             ? "No wines found matching your search criteria."
             : `No wines at offset ${off} (${total} total match your search). Try a smaller offset.`;
-        return {
+        return withDateNote(avail.dateNote, {
           content: [{ type: "text", text }],
           structuredContent: { total, offset: off, count: 0, wines: [] },
-        };
+        });
       }
 
       const lines = [`Found ${total} wine(s) in your cellar:\n`];
@@ -474,10 +477,10 @@ export function createServer(): McpServer {
       if (footer) lines.push(footer);
       if (avail.note) lines.push("", avail.note);
 
-      return {
+      return withDateNote(avail.dateNote, {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: { total, offset: off, count: shown.length, wines: shown.map(toWineRow) },
-      };
+      });
     }
   );
 
@@ -515,10 +518,10 @@ export function createServer(): McpServer {
       prioritized = prioritized.slice(0, maxResults);
 
       if (prioritized.length === 0) {
-        return {
+        return withDateNote(avail.dateNote, {
           content: [{ type: "text", text: "No wines found matching your criteria." }],
           structuredContent: { recommendations: [] },
-        };
+        });
       }
 
       let header = "Drinking Recommendations";
@@ -574,10 +577,10 @@ export function createServer(): McpServer {
       }
       if (avail.note) lines.push(avail.note);
 
-      return {
+      return withDateNote(avail.dateNote, {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: { recommendations },
-      };
+      });
     }
   );
 

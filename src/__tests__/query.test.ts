@@ -1068,10 +1068,19 @@ describe("normalizeSlashDates", () => {
     expect(rows.map((r) => r.PurchaseDate)).toEqual(["2026-10-12", "2026-03-31"]);
   });
 
-  it("leaves values impossible in the chosen order untouched", () => {
-    const rows = parseCsv(purchaseCsv(["31/03/2026"]));
+  it("reads a date with one real reading that way, whichever order won", () => {
+    const rows = parseCsv(purchaseCsv(["31/03/2026", "3/31/2026"]));
     normalizeSlashDates(rows, "MDY");
-    expect(rows[0].PurchaseDate).toBe("31/03/2026");
+    expect(rows.map((r) => r.PurchaseDate)).toEqual(["2026-03-31", "2026-03-31"]);
+    const rows2 = parseCsv(purchaseCsv(["31/03/2026", "3/31/2026"]));
+    normalizeSlashDates(rows2, "DMY");
+    expect(rows2.map((r) => r.PurchaseDate)).toEqual(["2026-03-31", "2026-03-31"]);
+  });
+
+  it("leaves dates impossible in both orders untouched", () => {
+    const rows = parseCsv(purchaseCsv(["13/13/2026", "2/30/2026"]));
+    normalizeSlashDates(rows, "MDY");
+    expect(rows.map((r) => r.PurchaseDate)).toEqual(["13/13/2026", "2/30/2026"]);
   });
 
   it("leaves non-date columns alone", () => {
@@ -1151,6 +1160,17 @@ describe("resolveDateOrder and loadTable", () => {
     write("Purchase_latest.csv", purchaseCsv(["31/03/2026"]));
     const pending = write("Pending_latest.csv", purchaseCsv(["10/12/2026"]));
     expect(loadDatedTable(pending).dateNote).toBeNull();
+  });
+
+  it("notes an order won only by majority, in the table itself or a sibling", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const mixed = ["31/03/2026", "25/4/2026", "3/31/2026", "10/12/2026"];
+    const own = loadDatedTable(write("Purchase_latest.csv", purchaseCsv(mixed)));
+    expect(own.rows.map((r) => r.PurchaseDate)).toEqual(["2026-03-31", "2026-04-25", "2026-03-31", "2026-12-10"]);
+    expect(own.dateNote).toContain("read as day-first");
+    const pending = loadDatedTable(write("Pending_latest.csv", purchaseCsv(["10/12/2026"])));
+    expect(pending.dateNote).toContain("read as day-first");
+    spy.mockRestore();
   });
 
   it("still notes an order that only drinking windows suggest", () => {

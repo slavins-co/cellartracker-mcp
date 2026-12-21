@@ -60,7 +60,7 @@ export function loadDatedTable(csvPath: string): { rows: Row[]; dateNote: string
 function assumedOrderNote(order: DateOrder): string {
   const [used, other] = order === "MDY" ? ["month-first", "day-first"] : ["day-first", "month-first"];
   return (
-    `Note: this export doesn't show whether its dates are month-first or day-first. They were read as ` +
+    `Note: this export doesn't settle whether its dates are month-first or day-first. They were read as ` +
     `${used}. If your CellarTracker account shows dates ${other}, the day and month here may be ` +
     `swapped, and date filters, sorting and totals may be off.`
   );
@@ -82,6 +82,11 @@ const DATE_COLUMNS = [
   "PurchaseDate", "DeliveryDate", "Consumed", "ConsumptionDate", "TastingDate",
   "EventDate", "EventEndDate", "BeginConsume", "EndConsume", "BeginDrink", "EndDrink",
 ];
+
+interface DateEvidence {
+  order: DateOrder | null;
+  conflicting: boolean;
+}
 
 /** Both readings of a slash date, each null when that reading is not a real date. */
 function readSlashDate(value: string | undefined): Record<DateOrder, string | null> | null {
@@ -114,6 +119,11 @@ let warnedMixedOrder = false;
  * Returns null when nothing decides it, or on a tie.
  */
 export function detectDateOrder(rows: Row[]): DateOrder | null {
+  return dateEvidence(rows).order;
+}
+
+/** `detectDateOrder()`'s answer, plus whether some values pointed the other way. */
+function dateEvidence(rows: Row[]): DateEvidence {
   let dayFirst = 0;
   let monthFirst = 0;
   for (const row of rows) {
@@ -124,16 +134,16 @@ export function detectDateOrder(rows: Row[]): DateOrder | null {
       if (d.MDY && !d.DMY) monthFirst++;
     }
   }
-  if (dayFirst > 0 && monthFirst > 0 && !warnedMixedOrder) {
+  const conflicting = dayFirst > 0 && monthFirst > 0;
+  if (conflicting && !warnedMixedOrder) {
     warnedMixedOrder = true;
     console.error(
       "Warning: a table mixes day-first and month-first dates; the more common order is " +
-        "used, or the other cached tables on a tie (values impossible in that order are " +
-        "treated as unknown)."
+        "used for dates that could be either, or the other cached tables on a tie."
     );
   }
-  if (dayFirst === monthFirst) return null;
-  return dayFirst > monthFirst ? "DMY" : "MDY";
+  if (dayFirst === monthFirst) return { order: null, conflicting };
+  return { order: dayFirst > monthFirst ? "DMY" : "MDY", conflicting };
 }
 
 /**
@@ -150,7 +160,7 @@ const SIBLING_TABLES = [
 ];
 
 /** Detected order per sibling cache file, keyed on path + mtime. */
-const siblingOrderCache = new Map<string, DateOrder | null>();
+const siblingOrderCache = new Map<string, DateEvidence>();
 
 /**
  * Decide the date order for one table. Its own values come first. A small
@@ -158,15 +168,16 @@ const siblingOrderCache = new Map<string, DateOrder | null>();
  * so the other known `<Table>_latest.csv` files in the same cache directory, which
  * come from the same account and therefore the same setting, decide next.
  * With no evidence anywhere, M/D/YYYY: CellarTracker's default, and what
- * this server has always assumed. `assumed` is true for that default, and for
- * an order taken only from a table not in SIBLING_PRIORITY.
+ * this server has always assumed. `assumed` is true for that default, for
+ * an order won only by majority, and for one taken from a table not in
+ * SIBLING_PRIORITY.
  */
 export function resolveDateOrder(
   rows: Row[],
   csvPath?: string
 ): { order: DateOrder; assumed: boolean } {
-  const own = detectDateOrder(rows);
-  if (own) return { order: own, assumed: false };
+  const own = dateEvidence(rows);
+  if (own.order) return { order: own.order, assumed: own.conflicting };
   if (csvPath) {
     const dir = path.dirname(csvPath);
     const self = path.basename(csvPath);
@@ -181,16 +192,19 @@ export function resolveDateOrder(
         continue;
       }
       if (!siblingOrderCache.has(key)) {
-        let detected: DateOrder | null = null;
+        let detected: DateEvidence = { order: null, conflicting: false };
         try {
-          detected = detectDateOrder(parseCsv(fs.readFileSync(p, "utf-8")));
+          detected = dateEvidence(parseCsv(fs.readFileSync(p, "utf-8")));
         } catch {
           // An unreadable sibling is no evidence; it must not fail this table.
         }
         siblingOrderCache.set(key, detected);
       }
-      const order = siblingOrderCache.get(key);
-      if (order) return { order, assumed: !SIBLING_PRIORITY.includes(table) };
+      const found = siblingOrderCache.get(key);
+      if (found?.order) {
+        const assumed = found.conflicting || !SIBLING_PRIORITY.includes(table);
+        return { order: found.order, assumed };
+      }
     }
   }
   return { order: "MDY", assumed: true };
@@ -198,14 +212,16 @@ export function resolveDateOrder(
 
 /**
  * Rewrite the slash-formatted dates in the date columns of `rows` to YYYY-MM-DD using `order`,
- * in place. Values that are impossible in that order (month 13, 31 February)
- * are left as they are, so `toIsoDate()` warns about them and treats them as
- * unknown rather than inventing a date.
+ * in place. A date that is real only in the other order (31/3/2026 in a
+ * month-first table) has just one reading, so it gets that one. Dates that are
+ * impossible in both are left as they are, so `toIsoDate()` warns about them
+ * and treats them as unknown rather than inventing a date.
  */
 export function normalizeSlashDates(rows: Row[], order: DateOrder): void {
   for (const row of rows) {
     for (const col of DATE_COLUMNS) {
-      const iso = readSlashDate(row[col])?.[order];
+      const d = readSlashDate(row[col]);
+      const iso = d && (d[order] ?? d.MDY ?? d.DMY);
       if (iso) row[col] = iso;
     }
   }

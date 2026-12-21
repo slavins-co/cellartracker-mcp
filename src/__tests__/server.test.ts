@@ -884,11 +884,12 @@ describe("structured output — data tools (fixture cache)", () => {
         Consumed: "Consumed\n1,5/11/2026",
         Notes: "TastingDate\n1,5/11/2026",
         Bottles: "BottleState,ConsumptionDate\n1,0,5/11/2026",
+        Availability: "BeginConsume,EndConsume\n1,5/1/2025,6/1/2035",
       };
       for (const table of Object.keys(FIXTURES)) {
         fs.writeFileSync(path.join(saved, `${table}_latest.csv`), `iWine,${dates[table] ?? "Wine\n1,Alpha"}\n`);
       }
-      for (const tool of ["purchase-history", "recent-deliveries", "incoming-orders", "bottle-details", "consumption-history", "tasting-notes"]) {
+      for (const tool of ["search-cellar", "drinking-recommendations", "purchase-history", "recent-deliveries", "incoming-orders", "bottle-details", "consumption-history", "tasting-notes"]) {
         const r = await call(tool, {});
         expect(r.isError, tool).toBeFalsy();
         expect(JSON.stringify(r.content), tool).toContain("read as month-first");
