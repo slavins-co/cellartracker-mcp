@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { TABLES } from "./exporter.js";
+import { ACCOUNT_DIR, isTableCsv } from "./exporter.js";
 
 /** Detect unresolved MCP client template strings like "${CT_USERNAME}". */
 export function looksLikeTemplate(value: string): boolean {
@@ -152,13 +152,6 @@ export function clearUserData(opts: { credentials: boolean; cache: boolean }): C
 
   if (opts.cache) {
     const root = getCacheRoot();
-    // Only remove known table CSVs matching exporter.ts's exact naming
-    // convention (`<Table>_YYYYMMDD_HHMMSS.csv` or `<Table>_latest.csv`) —
-    // a shared CT_CACHE_DIR may hold unrelated same-prefix files that must survive.
-    const tablePatterns = Object.keys(TABLES).map(
-      (t) => new RegExp(`^${t}_(\\d{8}_\\d{6}|latest)\\.csv$`)
-    );
-    const isTableCsv = (f: string): boolean => tablePatterns.some((re) => re.test(f));
     // Every account's directory, plus the root itself, where versions before
     // per-account directories kept their exports. The directories stay: an
     // export in progress still has to write into one.
@@ -192,8 +185,6 @@ function listDir(dir: string): string[] {
 function getCacheRoot(): string {
   return process.env.CT_CACHE_DIR || path.join(os.homedir(), ".cache", "cellartracker-mcp", "exports");
 }
-
-const ACCOUNT_DIR = /^account-[0-9a-f]{16}$/;
 
 /**
  * Return one account's directory inside the cache root, creating it if needed.

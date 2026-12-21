@@ -144,3 +144,4 @@ When a task needs to verify an actual CellarTracker URL pattern resolves (e.g. p
 
 ## Per-Account Cache Directories (#175)
 - Exports live in `<cache root>/account-<hash of username>/`; get the path from `getCacheDir(username)`, never by joining the root yourself. Tests that seed `<Table>_latest.csv` files must put them there. An owner marker in one shared directory was tried first and dropped: two installs on different accounts (or one on an older version) could still overwrite each other's files.
+- `exportAll()` deletes the shared exports that older versions left in the cache root, once every table is in. It does so only when its target is named like an account directory: tests call it on bare temp dirs, whose parent is the system temp dir.

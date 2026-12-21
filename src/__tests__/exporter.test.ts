@@ -228,6 +228,67 @@ describe("ensureFresh in-flight dedup (issue #44)", () => {
   });
 });
 
+describe("old shared exports are removed after an account's export", () => {
+  const dir = useTempCacheDir();
+  const OLD = ["List_latest.csv", "List_20260101_120000.csv", "Purchase_latest.csv"];
+  const accountDir = (id = "0123456789abcdef") => {
+    const d = path.join(dir(), `account-${id}`);
+    fs.mkdirSync(d, { recursive: true });
+    return d;
+  };
+  const seedOld = () => OLD.forEach((f) => fs.writeFileSync(path.join(dir(), f), "old"));
+  const rootFiles = () => fs.readdirSync(dir()).filter((f) => f !== "account-0123456789abcdef").sort();
+
+  it("removes them once every table is exported", async () => {
+    seedOld();
+    stubFetchSuccess();
+    const paths = await exportAll("user", "pass", accountDir());
+    expect(rootFiles()).toEqual([]);
+    for (const p of Object.values(paths)) expect(fs.existsSync(p)).toBe(true);
+  });
+
+  it("keeps them when the export fails", async () => {
+    seedOld();
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL) =>
+      new URL(String(url)).searchParams.get("Table") === "Pending"
+        ? new Response("bad request", { status: 400 })
+        : new Response("iWine\n1\n", { status: 200, headers: { "content-type": "text/csv" } })
+    ));
+    await expect(exportAll("user", "pass", accountDir())).rejects.toThrow();
+    expect(rootFiles()).toEqual([...OLD].sort());
+  });
+
+  it("keeps them while a fresh cache is being served", async () => {
+    seedFreshCache(accountDir());
+    seedOld();
+    const mock = stubFetchSuccess();
+    await ensureFresh("user", "pass", accountDir());
+    expect(mock).not.toHaveBeenCalled();
+    expect(rootFiles()).toEqual([...OLD].sort());
+  });
+
+  it("leaves unrelated files, near-miss names and other accounts alone", async () => {
+    const mine = ["budget_latest.csv", "List_report_final.csv", "List_latest.csv.bak", "notes.txt"];
+    mine.forEach((f) => fs.writeFileSync(path.join(dir(), f), "mine"));
+    fs.mkdirSync(path.join(dir(), "Notes_latest.csv")); // a directory with an export's name
+    const other = path.join(accountDir("fedcba9876543210"), "List_latest.csv");
+    fs.writeFileSync(other, "other account");
+    stubFetchSuccess();
+    await exportAll("user", "pass", accountDir());
+    expect(rootFiles()).toEqual([...mine, "Notes_latest.csv", "account-fedcba9876543210"].sort());
+    expect(fs.readFileSync(other, "utf-8")).toBe("other account");
+  });
+
+  it("never touches the parent of a directory that isn't an account directory", async () => {
+    seedOld();
+    const plain = path.join(dir(), "exports");
+    fs.mkdirSync(plain);
+    stubFetchSuccess();
+    await exportAll("user", "pass", plain);
+    expect(rootFiles()).toEqual([...OLD, "exports"].sort());
+  });
+});
+
 const LIST_PARAMS = TABLES.List.params;
 const NOT_LOGGED_IN = "You are currently not logged into CellarTracker.";
 

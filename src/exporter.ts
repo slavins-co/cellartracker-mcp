@@ -275,6 +275,43 @@ export async function fetchTable(
   }
 }
 
+/** Name of an account's directory inside the cache root (see getCacheDir in config.ts). */
+export const ACCOUNT_DIR = /^account-[0-9a-f]{16}$/;
+
+/**
+ * True for the exact names saveCsv() writes: `<Table>_YYYYMMDD_HHMMSS.csv` or
+ * `<Table>_latest.csv`. Nothing else may be deleted: a shared CT_CACHE_DIR may
+ * hold unrelated files, some with the same prefix.
+ */
+export function isTableCsv(fileName: string): boolean {
+  const m = /^([A-Za-z]+)_(?:\d{8}_\d{6}|latest)\.csv$/.exec(fileName);
+  return m !== null && Object.hasOwn(TABLES, m[1]);
+}
+
+/**
+ * Delete the exports that versions before per-account directories left in the
+ * cache root. Nothing reads them any more, and they hold the user's cellar.
+ * An older install still using them just exports again.
+ */
+function removeOldSharedExports(accountDir: string): void {
+  // Only an account directory has the cache root as its parent.
+  if (!ACCOUNT_DIR.test(path.basename(accountDir))) return;
+  const root = path.dirname(accountDir);
+  let files: string[];
+  try {
+    files = fs.readdirSync(root).filter(isTableCsv);
+  } catch {
+    return;
+  }
+  for (const f of files) {
+    try {
+      fs.unlinkSync(path.join(root, f));
+    } catch {
+      // Not worth failing the export; the next one tries again
+    }
+  }
+}
+
 /** Save CSV text with timestamp and update _latest copy. */
 function saveCsv(csvText: string, tableName: string, cacheDir: string): string {
   const now = new Date();
@@ -370,6 +407,7 @@ export async function exportAll(
     const p = paths[i];
     if (p !== null) results[tableNames[i]] = p;
   }
+  removeOldSharedExports(cacheDir);
   return results;
 }
 
