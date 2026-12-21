@@ -16,7 +16,7 @@ import {
   SubscriptionError,
   TABLES,
   ensureFresh,
-  exportAll,
+  refreshAll,
   fetchTable,
   skippedTables,
 } from "./exporter.js";
@@ -52,6 +52,7 @@ import {
   drinkingPriority,
   maturityStatus,
   foldDiacritics,
+  isIsoDate,
   loadDatedTable,
   loadTable,
   mostRecentDeliveryDate,
@@ -67,6 +68,18 @@ async function getFreshPaths(): Promise<Record<string, string>> {
   const { username, password } = getCredentials();
   const cacheDir = getCacheDir();
   return ensureFresh(username, password, cacheDir);
+}
+
+/**
+ * An optional date bound. Bounds are compared as text with ISO dates, so any
+ * other format would filter wrongly without an error. "" means not given.
+ */
+function dateBound(description: string) {
+  return z
+    .string()
+    .refine((v) => v === "" || isIsoDate(v), "Must be a real date in YYYY-MM-DD format, e.g. 2026-06-01")
+    .optional()
+    .describe(description);
 }
 
 /** Append a `loadDatedTable()` note to a tool result, in both the text and the structured output. */
@@ -700,8 +713,8 @@ export function createServer(): McpServer {
       inputSchema: {
         query: z.string().optional().describe("Wine name search"),
         store: z.string().optional().describe("Store name filter"),
-        date_from: z.string().optional().describe("Start date (YYYY-MM-DD)"),
-        date_to: z.string().optional().describe("End date (YYYY-MM-DD)"),
+        date_from: dateBound("Start date (YYYY-MM-DD)"),
+        date_to: dateBound("End date (YYYY-MM-DD)"),
       },
       outputSchema: purchaseHistoryShape,
       annotations: { title: "Purchase History", readOnlyHint: true, openWorldHint: true },
@@ -722,7 +735,7 @@ export function createServer(): McpServer {
         "=".repeat(40),
         `Total spent:    $${summary.total_spent.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
         `Bottles:        ${summary.bottle_count.toLocaleString()}`,
-        `Avg price:      $${summary.avg_price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+        `Avg price:      $${summary.avg_price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (free bottles excluded)`,
       ];
 
       if (Object.keys(summary.by_store).length > 0) {
@@ -780,8 +793,8 @@ export function createServer(): McpServer {
         "DeliveryDate. Defaults to the last 30 days. Use this for 'what just " +
         "landed', unlike purchase-history which keys on order date.",
       inputSchema: {
-        date_from: z.string().optional().describe("Start delivery date (YYYY-MM-DD). Defaults to 30 days ago."),
-        date_to: z.string().optional().describe("End delivery date (YYYY-MM-DD). Defaults to today."),
+        date_from: dateBound("Start delivery date (YYYY-MM-DD). Defaults to 30 days ago."),
+        date_to: dateBound("End delivery date (YYYY-MM-DD). Defaults to today."),
         store: z.string().optional().describe("Store name filter"),
       },
       outputSchema: recentDeliveriesShape,
@@ -793,8 +806,8 @@ export function createServer(): McpServer {
 
       const today = new Date();
       const iso = (d: Date) => d.toISOString().slice(0, 10);
-      const from = date_from ?? iso(new Date(today.getTime() - 30 * 864e5));
-      const to = date_to ?? iso(today);
+      const from = date_from || iso(new Date(today.getTime() - 30 * 864e5));
+      const to = date_to || iso(today);
 
       const scoped = store ? search(purchaseRows, { StoreName: store }) : purchaseRows;
       const summary = deliverySummary(scoped, from, to);
@@ -1071,8 +1084,8 @@ export function createServer(): McpServer {
       inputSchema: {
         query: z.string().optional().describe("Wine name search term"),
         color: z.string().optional().describe("Filter by color (Red, White, Rosé)"),
-        date_from: z.string().optional().describe("Start date (YYYY-MM-DD)"),
-        date_to: z.string().optional().describe("End date (YYYY-MM-DD)"),
+        date_from: dateBound("Start date (YYYY-MM-DD)"),
+        date_to: dateBound("End date (YYYY-MM-DD)"),
         max_results: z.number().optional().describe("Maximum results (default 25)"),
         offset: z.number().optional().describe("Result offset for pagination (default 0)"),
       },
@@ -1242,7 +1255,7 @@ export function createServer(): McpServer {
     async () => {
       const { username, password } = getCredentials();
       const cacheDir = getCacheDir();
-      const paths = await exportAll(username, password, cacheDir);
+      const paths = await refreshAll(username, password, cacheDir);
 
       const now = new Date();
       const timestamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;

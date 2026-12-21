@@ -2,6 +2,7 @@
  * CellarTracker CSV export and cache management.
  */
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -275,6 +276,28 @@ export async function fetchTable(
   }
 }
 
+/** File in the cache dir recording which account the cached tables came from. */
+export const ACCOUNT_MARKER = ".cellartracker-account";
+
+/** The marker holds a hash, so the username itself is not written to the cache. */
+function accountId(username: string): string {
+  return createHash("sha256").update(username).digest("hex");
+}
+
+/** True when the cache was exported for this account. False when unrecorded. */
+function isCacheOwner(username: string, cacheDir: string): boolean {
+  try {
+    return fs.readFileSync(path.join(cacheDir, ACCOUNT_MARKER), "utf-8") === accountId(username);
+  } catch {
+    return false;
+  }
+}
+
+/** Record the account the cached tables belong to. */
+export function markCacheOwner(username: string, cacheDir: string): void {
+  fs.writeFileSync(path.join(cacheDir, ACCOUNT_MARKER), accountId(username), { mode: 0o600 });
+}
+
 /** Save CSV text with timestamp and update _latest copy. */
 function saveCsv(csvText: string, tableName: string, cacheDir: string): string {
   const now = new Date();
@@ -345,6 +368,12 @@ export async function exportTable(
  * and its stale `_latest.csv` is removed, so tools never present old scores and
  * windows as current; its timestamped copies are kept. Any other failure,
  * including a required table refused for lack of a subscription, rejects.
+ *
+ * The cache belongs to one account. When it was another's, its marker is
+ * removed before anything is written and the new one is set only once every
+ * table is in, so a half-finished switch is never served to either account.
+ * It rejects only after every table has settled, so a slow one can't be written
+ * into a later refresh's cache.
  */
 export async function exportAll(
   username: string,
@@ -352,7 +381,10 @@ export async function exportAll(
   cacheDir: string
 ): Promise<Record<string, string>> {
   const tableNames = Object.keys(TABLES);
-  const paths = await Promise.all(
+  if (!isCacheOwner(username, cacheDir)) {
+    fs.rmSync(path.join(cacheDir, ACCOUNT_MARKER), { force: true });
+  }
+  const settled = await Promise.allSettled(
     tableNames.map(async (name): Promise<string | null> => {
       try {
         return await exportTable(username, password, name, cacheDir);
@@ -367,9 +399,11 @@ export async function exportAll(
   );
   const results: Record<string, string> = {};
   for (let i = 0; i < tableNames.length; i++) {
-    const p = paths[i];
-    if (p !== null) results[tableNames[i]] = p;
+    const outcome = settled[i];
+    if (outcome.status === "rejected") throw outcome.reason;
+    if (outcome.value !== null) results[tableNames[i]] = outcome.value;
   }
+  markCacheOwner(username, cacheDir);
   return results;
 }
 
@@ -413,27 +447,32 @@ export function getCacheAge(cacheDir: string): number | null {
  * exportAll (up to 8×N credentialed GETs). Concurrent callers for the same cache
  * dir await one shared refresh; the slot clears on settle so the next call after
  * success or failure starts fresh. Keyed by cacheDir to honor per-instance
- * CT_CACHE_DIR overrides (issue #44).
+ * CT_CACHE_DIR overrides (issue #44). Only callers for the same account share a
+ * refresh; another account's waits its turn, so the two never write together.
  */
-const inFlightRefreshes = new Map<string, Promise<Record<string, string>>>();
+const inFlightRefreshes = new Map<
+  string,
+  { username: string; refresh: Promise<Record<string, string>> }
+>();
 
-/** exportAll with concurrent-refresh dedup per cache dir. */
-function dedupedExportAll(
+/** Export every table now, whatever the cache's age, sharing a refresh already in flight. */
+export function refreshAll(
   username: string,
   password: string,
   cacheDir: string
 ): Promise<Record<string, string>> {
   const existing = inFlightRefreshes.get(cacheDir);
-  if (existing) return existing;
+  if (existing?.username === username) return existing.refresh;
 
-  const refresh = exportAll(username, password, cacheDir).finally(() => {
-    inFlightRefreshes.delete(cacheDir);
+  const run = () => exportAll(username, password, cacheDir);
+  const refresh = (existing ? existing.refresh.then(run, run) : run()).finally(() => {
+    if (inFlightRefreshes.get(cacheDir)?.refresh === refresh) inFlightRefreshes.delete(cacheDir);
   });
-  inFlightRefreshes.set(cacheDir, refresh);
+  inFlightRefreshes.set(cacheDir, { username, refresh });
   return refresh;
 }
 
-/** Export all tables only if cache is older than maxAgeHours. */
+/** Export all tables only if the cache is older than maxAgeHours or another account's. */
 export async function ensureFresh(
   username: string,
   password: string,
@@ -441,8 +480,12 @@ export async function ensureFresh(
   maxAgeHours = 24
 ): Promise<Record<string, string>> {
   const ageMs = getCacheAge(cacheDir);
-  if (ageMs === null || ageMs > maxAgeHours * 3600 * 1000) {
-    return dedupedExportAll(username, password, cacheDir);
+  if (
+    ageMs === null ||
+    ageMs > maxAgeHours * 3600 * 1000 ||
+    !isCacheOwner(username, cacheDir)
+  ) {
+    return refreshAll(username, password, cacheDir);
   }
 
   // Cache is fresh — return existing latest paths
@@ -456,7 +499,7 @@ export async function ensureFresh(
   // If any required table is missing, re-export everything. A missing
   // subscription table waits for the next scheduled refresh.
   if (REQUIRED_TABLES.some((t) => !(t in results))) {
-    return dedupedExportAll(username, password, cacheDir);
+    return refreshAll(username, password, cacheDir);
   }
   return results;
 }

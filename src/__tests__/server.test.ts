@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Ajv2020 } from "ajv/dist/2020.js";
+import { markCacheOwner } from "../exporter.js";
 import { createServer, communityScore, formatScores, wineUrl, scoresRecord, toWineRow, clampOffset, clampLimit, paginationFooter } from "../server.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -509,6 +510,7 @@ describe("structured output — data tools (fixture cache)", () => {
     for (const [table, body] of Object.entries(FIXTURES)) {
       fs.writeFileSync(path.join(tmpDir, `${table}_latest.csv`), body, "utf-8");
     }
+    markCacheOwner("test-user", tmpDir);
     process.env.CT_CACHE_DIR = tmpDir;
     // Set creds so ensureFresh has them (never used — cache is fresh) and so the
     // conditional setup/clear tools aren't registered here.
@@ -681,6 +683,7 @@ describe("structured output — data tools (fixture cache)", () => {
         ]),
         "utf-8"
       );
+      markCacheOwner("test-user", dir);
       process.env.CT_CACHE_DIR = dir;
       // Freeze the clock inside the 2024-2031 window so the Pacing wording is stable.
       vi.useFakeTimers({ toFake: ["Date"] });
@@ -711,6 +714,7 @@ describe("structured output — data tools (fixture cache)", () => {
         if (table === "Availability") continue;
         fs.writeFileSync(path.join(dir, `${table}_latest.csv`), body, "utf-8");
       }
+      markCacheOwner("test-user", dir);
       process.env.CT_CACHE_DIR = dir;
 
       const rec = await call("drinking-recommendations", {});
@@ -876,6 +880,7 @@ describe("structured output — data tools (fixture cache)", () => {
 
   it("says when the date order was assumed, in text and structured output", async () => {
     const saved = fs.mkdtempSync(path.join(os.tmpdir(), "ct-assumed-"));
+    markCacheOwner("test-user", saved);
     process.env.CT_CACHE_DIR = saved;
     try {
       const dates: Record<string, string> = {
@@ -903,6 +908,30 @@ describe("structured output — data tools (fixture cache)", () => {
     }
     const settled = await call("consumption-history", {});
     expect((settled.structuredContent as { dateNote?: string }).dateNote).toBeUndefined();
+  });
+
+  it("rejects malformed date bounds instead of returning wrong results (#174)", async () => {
+    for (const tool of ["purchase-history", "recent-deliveries", "consumption-history"]) {
+      for (const field of ["date_from", "date_to"]) {
+        for (const bad of ["2026-6-1", "01/06/2026", "June 2026", "2026-02-30", "2026-06-01T00:00:00Z"]) {
+          const r = await call(tool, { [field]: bad });
+          expect(r.isError, `${tool} ${field}=${bad}`).toBe(true);
+          expect(JSON.stringify(r.content)).toContain("YYYY-MM-DD");
+        }
+        const ok = await call(tool, { [field]: "2024-02-29" });
+        expect(ok.isError, `${tool} ${field}`).toBeFalsy();
+      }
+    }
+  });
+
+  it("treats an empty date bound as not given", async () => {
+    for (const tool of ["purchase-history", "recent-deliveries", "consumption-history"]) {
+      const none = await call(tool, {});
+      const empty = await call(tool, { date_from: "", date_to: "" });
+      expect(empty.structuredContent, tool).toEqual(none.structuredContent);
+    }
+    const open = await call("recent-deliveries", { date_from: "2026-01-01", date_to: "" });
+    expect((open.structuredContent as { total: number }).total).toBeGreaterThan(0);
   });
 
   it("consumption-history offset beyond the total returns a non-misleading message", async () => {

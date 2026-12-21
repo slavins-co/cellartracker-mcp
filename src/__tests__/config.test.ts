@@ -277,6 +277,16 @@ describe("clearUserData", () => {
     expect(fs.readdirSync(cacheDir)).toHaveLength(0);
   });
 
+  it("deletes the cache's account marker without counting it as a cache file", () => {
+    const cacheDir = path.join(fakeHome, ".cache", "cellartracker-mcp", "exports");
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(path.join(cacheDir, "List_latest.csv"), "data");
+    fs.writeFileSync(path.join(cacheDir, ".cellartracker-account"), "hash");
+
+    expect(clearUserData({ credentials: false, cache: true }).cacheFilesRemoved).toBe(1);
+    expect(fs.readdirSync(cacheDir)).toHaveLength(0);
+  });
+
   it("does not delete unrelated files in a shared cache dir", () => {
     const cacheDir = path.join(fakeHome, ".cache", "cellartracker-mcp", "exports");
     fs.mkdirSync(cacheDir, { recursive: true });

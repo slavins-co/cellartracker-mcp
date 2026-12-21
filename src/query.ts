@@ -227,6 +227,12 @@ export function normalizeSlashDates(rows: Row[], order: DateOrder): void {
   }
 }
 
+/** True for a real calendar date written as YYYY-MM-DD. */
+export function isIsoDate(value: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  return m !== null && isoIfValid(m[1], m[2], m[3]) !== null;
+}
+
 /** YYYY-MM-DD for a real calendar date, else null. */
 function isoIfValid(y: string, m: string, d: string): string | null {
   const year = parseInt(y, 10);
@@ -536,23 +542,24 @@ export function spendSummary(
 
   let total = 0;
   let count = 0;
+  let pricedCount = 0;
   const byStore: Record<string, { total: number; count: number }> = {};
 
   for (const row of filtered) {
     const price = safeFloat(row.Price, 0);
     const qty = safeInt(row.Quantity, 1);
-    const lineTotal = price * qty;
-    if (price > 0) {
-      total += lineTotal;
-      count += qty;
-      const store = (row.StoreName ?? "").trim() || "(unknown)";
-      if (!byStore[store]) byStore[store] = { total: 0, count: 0 };
-      byStore[store].total += lineTotal;
-      byStore[store].count += qty;
-    }
+    const lineTotal = price > 0 ? price * qty : 0;
+    total += lineTotal;
+    count += qty;
+    if (price > 0) pricedCount += qty;
+    const store = (row.StoreName ?? "").trim() || "(unknown)";
+    if (!byStore[store]) byStore[store] = { total: 0, count: 0 };
+    byStore[store].total += lineTotal;
+    byStore[store].count += qty;
   }
 
-  const avgPrice = count > 0 ? total / count : 0;
+  // Free bottles count as bottles, but would drag down the price paid.
+  const avgPrice = pricedCount > 0 ? total / pricedCount : 0;
 
   // Recent purchases (last 10 by date)
   const sorted = [...filtered].sort(

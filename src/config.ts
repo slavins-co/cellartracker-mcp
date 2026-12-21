@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { TABLES } from "./exporter.js";
+import { ACCOUNT_MARKER, TABLES } from "./exporter.js";
 
 /** Detect unresolved MCP client template strings like "${CT_USERNAME}". */
 export function looksLikeTemplate(value: string): boolean {
@@ -174,6 +174,7 @@ export function clearUserData(opts: { credentials: boolean; cache: boolean }): C
         // Ignore individual removal errors
       }
     }
+    fs.rmSync(path.join(cacheDir, ACCOUNT_MARKER), { force: true });
   }
 
   return result;
