@@ -152,6 +152,14 @@ function str(v: string | undefined): string | undefined {
   return s ? s : undefined;
 }
 
+/** Community score text, or undefined when blank or the "no score" sentinel (0, 0.0, 0.00). */
+export function communityScore(v: string | undefined): string | undefined {
+  const s = str(v);
+  if (!s) return undefined;
+  const n = parseFloat(s);
+  return Number.isFinite(n) && n === 0 ? undefined : s;
+}
+
 /** parseFloat that yields undefined for blank/non-finite values. */
 function numOrUndef(v: string | undefined): number | undefined {
   const s = (v ?? "").trim();
@@ -308,8 +316,8 @@ function toTastingRow(row: Row): TastingRow {
   };
   const rating = str(row.Rating);
   if (rating) out.rating = rating;
-  const community = str(row.CScore);
-  if (community && community !== "0") out.community = community;
+  const community = communityScore(row.CScore);
+  if (community) out.community = community;
   const event = [row.EventTitle, row.EventLocation].filter(Boolean).join(" — ");
   if (event) out.event = event;
   const notes = str(row.TastingNotes);
@@ -1197,12 +1205,12 @@ export function createServer(): McpServer {
         const date = row.TastingDate ?? "?";
         const rating = (row.Rating ?? "").trim();
         const notes = (row.TastingNotes ?? "").trim();
-        const cScore = (row.CScore ?? "").trim();
+        const cScore = communityScore(row.CScore);
         const event = [row.EventTitle, row.EventLocation].filter(Boolean).join(" — ");
 
         lines.push(`  ${date}  ${vintage} ${wine}`);
         if (rating) lines.push(`    Rating: ${rating}`);
-        if (cScore && cScore !== "0") lines.push(`    Community: ${cScore}`);
+        if (cScore) lines.push(`    Community: ${cScore}`);
         if (event) lines.push(`    Event: ${event}`);
         if (notes) lines.push(`    Notes: ${notes}`);
         lines.push("");
