@@ -84,7 +84,7 @@ Credentials are stored only on your machine. When using the setup tool, they pas
 | `consumption-history` | Wines you've opened — by name, color, or date range |
 | `tasting-notes` | Your tasting notes and reviews with ratings and scores |
 | `bottle-details` | Find individual bottles by name, location, bin, size, or barcode — cellar and consumed |
-| `refresh-data` | Force a fresh pull (auto-refreshes every 24 hours, and when the account changes) |
+| `refresh-data` | Force a fresh pull (auto-refreshes every 24 hours) |
 | `clear-user-data` | Remove stored credentials and cached data from this machine (Claude Code plugin only) |
 
 Every tool returns structured JSON alongside its readable text, so clients can compute over results directly. List tools support `offset` pagination past the 25-per-page cap.
@@ -105,7 +105,7 @@ To customize the evaluator for your preferences, copy `skills/wine-purchase-eval
 
 ## How it works
 
-CellarTracker has no official API. This server uses their [CSV export endpoint](https://support.cellartracker.com/article/29-exporting-data), which authenticates with your username and password over HTTPS. Data is cached locally and auto-refreshes every 24 hours, or when you switch accounts.
+CellarTracker has no official API. This server uses their [CSV export endpoint](https://support.cellartracker.com/article/29-exporting-data), which authenticates with your username and password over HTTPS. Data is cached locally, separately for each account, and auto-refreshes every 24 hours.
 
 The server can only access **your** data — inventory, purchases, notes, and wishlist. It cannot search CellarTracker's full wine database.
 

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { looksLikeTemplate, loadEnvFile, getCredentials, clearUserData } from "../config.js";
+import { looksLikeTemplate, loadEnvFile, getCacheDir, getCredentials, clearUserData } from "../config.js";
 
 // ---------------------------------------------------------------------------
 // looksLikeTemplate
@@ -277,14 +277,33 @@ describe("clearUserData", () => {
     expect(fs.readdirSync(cacheDir)).toHaveLength(0);
   });
 
-  it("deletes the cache's account marker without counting it as a cache file", () => {
-    const cacheDir = path.join(fakeHome, ".cache", "cellartracker-mcp", "exports");
-    fs.mkdirSync(cacheDir, { recursive: true });
-    fs.writeFileSync(path.join(cacheDir, "List_latest.csv"), "data");
-    fs.writeFileSync(path.join(cacheDir, ".cellartracker-account"), "hash");
+  it("clears every account's exports, and exports from before per-account directories", () => {
+    const root = path.join(fakeHome, ".cache", "cellartracker-mcp", "exports");
+    for (const dir of [getCacheDir("alice"), getCacheDir("bob"), root]) {
+      fs.writeFileSync(path.join(dir, "List_latest.csv"), "data");
+    }
 
-    expect(clearUserData({ credentials: false, cache: true }).cacheFilesRemoved).toBe(1);
-    expect(fs.readdirSync(cacheDir)).toHaveLength(0);
+    expect(clearUserData({ credentials: false, cache: true }).cacheFilesRemoved).toBe(3);
+    expect(fs.readdirSync(root)).toHaveLength(0);
+  });
+
+  it("leaves unrelated files and directories that sit beside or inside account directories", () => {
+    const root = path.join(fakeHome, ".cache", "cellartracker-mcp", "exports");
+    const alice = getCacheDir("alice");
+    fs.writeFileSync(path.join(alice, "notes.txt"), "mine");
+    fs.mkdirSync(path.join(root, "account-savings"));
+    fs.writeFileSync(path.join(root, "account-savings", "List_latest.csv"), "not ours");
+
+    expect(clearUserData({ credentials: false, cache: true }).cacheFilesRemoved).toBe(0);
+    expect(fs.readFileSync(path.join(alice, "notes.txt"), "utf-8")).toBe("mine");
+    expect(fs.existsSync(path.join(root, "account-savings", "List_latest.csv"))).toBe(true);
+  });
+
+  it("gives each account its own private directory", () => {
+    const alice = getCacheDir("alice");
+    expect(getCacheDir("alice")).toBe(alice);
+    expect(getCacheDir("bob")).not.toBe(alice);
+    if (process.platform !== "win32") expect(fs.statSync(alice).mode & 0o777).toBe(0o700);
   });
 
   it("does not delete unrelated files in a shared cache dir", () => {

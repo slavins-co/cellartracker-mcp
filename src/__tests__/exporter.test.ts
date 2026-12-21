@@ -10,7 +10,6 @@ import {
   exportAll,
   fetchTable,
   getCacheAge,
-  markCacheOwner,
   parseCharset,
   skippedTables,
 } from "../exporter.js";
@@ -77,7 +76,7 @@ function makeCacheDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "ct-cache-"));
 }
 
-/** Write a `_latest.csv` for every table with the given mtime (default: now), exported for "user". */
+/** Write a `_latest.csv` for every table with the given mtime (default: now). */
 function seedFreshCache(cacheDir: string, mtimeMs = Date.now()): void {
   const seconds = mtimeMs / 1000;
   for (const name of TABLE_NAMES) {
@@ -85,7 +84,6 @@ function seedFreshCache(cacheDir: string, mtimeMs = Date.now()): void {
     fs.writeFileSync(p, "iWine,Wine\n123,Test\n", "utf-8");
     fs.utimesSync(p, seconds, seconds);
   }
-  markCacheOwner("user", cacheDir);
 }
 
 /** Backdate one table's `_latest.csv` to `hoursAgo` old (simulates a stale table). */
@@ -226,78 +224,6 @@ describe("ensureFresh in-flight dedup (issue #44)", () => {
       expect(mock).toHaveBeenCalledTimes(TABLE_NAMES.length * 2);
     } finally {
       fs.rmSync(dirB, { recursive: true, force: true });
-    }
-  });
-});
-
-/** Mock global.fetch so every table's one wine is named after the account that asked. */
-function stubFetchPerUser(): ReturnType<typeof vi.fn> {
-  const mock = vi.fn(async (url: string | URL) => {
-    const user = new URL(String(url)).searchParams.get("User");
-    return new Response(`iWine,Wine\n1,Wine of ${user}\n`, {
-      status: 200,
-      headers: { "content-type": "text/csv; charset=utf-8" },
-    });
-  });
-  vi.stubGlobal("fetch", mock);
-  return mock;
-}
-
-describe("cache belongs to one account (issue #175)", () => {
-  const dir = useTempCacheDir();
-  const contents = (paths: Record<string, string>) =>
-    new Set(Object.values(paths).map((p) => fs.readFileSync(p, "utf-8").split("\n")[1]));
-
-  it("re-exports when the account changes, and only then", async () => {
-    const mock = stubFetchPerUser();
-    await ensureFresh("alice", "p", dir());
-    await ensureFresh("alice", "p", dir());
-    expect(mock).toHaveBeenCalledTimes(TABLE_NAMES.length);
-
-    expect(contents(await ensureFresh("bob", "p", dir()))).toEqual(new Set(["1,Wine of bob"]));
-    expect(mock).toHaveBeenCalledTimes(TABLE_NAMES.length * 2);
-  });
-
-  it("re-exports a cache with no recorded account", async () => {
-    seedFreshCache(dir());
-    fs.rmSync(path.join(dir(), ".cellartracker-account"), { force: true });
-    const mock = stubFetchPerUser();
-    expect(contents(await ensureFresh("bob", "p", dir()))).toEqual(new Set(["1,Wine of bob"]));
-    expect(mock).toHaveBeenCalledTimes(TABLE_NAMES.length);
-  });
-
-  it("never serves a half-switched cache to either account", async () => {
-    stubFetchPerUser();
-    await ensureFresh("alice", "p", dir());
-    // bob's refresh writes some tables, then fails on one.
-    vi.stubGlobal("fetch", vi.fn(async (url: string | URL) =>
-      new URL(String(url)).searchParams.get("Table") === "Pending"
-        ? new Response("bad request", { status: 400 })
-        : new Response("iWine,Wine\n1,Wine of bob\n", { status: 200, headers: { "content-type": "text/csv" } })
-    ));
-    await expect(ensureFresh("bob", "p", dir())).rejects.toThrow();
-    // Let the sibling tables that were still in flight finish writing.
-    await new Promise((r) => setTimeout(r, 50));
-
-    stubFetchPerUser();
-    expect(contents(await ensureFresh("alice", "p", dir()))).toEqual(new Set(["1,Wine of alice"]));
-  });
-
-  it("does not hand one account another account's in-flight refresh", async () => {
-    stubFetchPerUser();
-    const [alice, bob] = await Promise.all([
-      ensureFresh("alice", "p", dir()).then(contents),
-      ensureFresh("bob", "p", dir()).then(contents),
-    ]);
-    expect(alice).toEqual(new Set(["1,Wine of alice"]));
-    expect(bob).toEqual(new Set(["1,Wine of bob"]));
-  });
-
-  it("does not write the username into the cache directory", async () => {
-    stubFetchSuccess();
-    await ensureFresh("alice", "p", dir());
-    for (const f of fs.readdirSync(dir())) {
-      expect(fs.readFileSync(path.join(dir(), f), "utf-8")).not.toContain("alice");
     }
   });
 });

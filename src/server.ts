@@ -16,7 +16,7 @@ import {
   SubscriptionError,
   TABLES,
   ensureFresh,
-  refreshAll,
+  exportAll,
   fetchTable,
   skippedTables,
 } from "./exporter.js";
@@ -66,7 +66,7 @@ import {
 /** Load credentials and ensure cache is fresh. Returns table paths. */
 async function getFreshPaths(): Promise<Record<string, string>> {
   const { username, password } = getCredentials();
-  const cacheDir = getCacheDir();
+  const cacheDir = getCacheDir(username);
   return ensureFresh(username, password, cacheDir);
 }
 
@@ -1254,8 +1254,8 @@ export function createServer(): McpServer {
     },
     async () => {
       const { username, password } = getCredentials();
-      const cacheDir = getCacheDir();
-      const paths = await refreshAll(username, password, cacheDir);
+      const cacheDir = getCacheDir(username);
+      const paths = await exportAll(username, password, cacheDir);
 
       const now = new Date();
       const timestamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
@@ -1483,12 +1483,19 @@ export function createServer(): McpServer {
     // the network refresh that read would trigger, rather than paying that cost just
     // to find out. No credentials required either, since nothing here touches the network.
     async (uri) => {
-      const cacheDir = getCacheDir();
+      // Freshness is per account, so with no credentials there is nothing cached to report.
+      let cacheDir: string | null = null;
+      try {
+        cacheDir = getCacheDir(getCredentials().username);
+      } catch {
+        // No credentials yet
+      }
       const tables: Record<string, { lastModified: string | null }> = {};
       for (const tableName of Object.keys(TABLES)) {
-        const latestPath = path.join(cacheDir, `${tableName}_latest.csv`);
+        const latestPath = cacheDir && path.join(cacheDir, `${tableName}_latest.csv`);
         tables[tableName] = {
-          lastModified: fs.existsSync(latestPath) ? fs.statSync(latestPath).mtime.toISOString() : null,
+          lastModified:
+            latestPath && fs.existsSync(latestPath) ? fs.statSync(latestPath).mtime.toISOString() : null,
         };
       }
       const body = JSON.stringify({ serverVersion: version, tables }, null, 2);
