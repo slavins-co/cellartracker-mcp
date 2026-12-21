@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { ACCOUNT_DIR, isTableCsv } from "./exporter.js";
+import { ACCOUNT_DIR, tableOfCsv } from "./exporter.js";
 
 /** Detect unresolved MCP client template strings like "${CT_USERNAME}". */
 export function looksLikeTemplate(value: string): boolean {
@@ -158,7 +158,7 @@ export function clearUserData(opts: { credentials: boolean; cache: boolean }): C
     const accountDirs = listDir(root).filter((f) => ACCOUNT_DIR.test(f));
     for (const dir of [root, ...accountDirs.map((d) => path.join(root, d))]) {
       for (const f of listDir(dir)) {
-        if (!isTableCsv(f)) continue;
+        if (tableOfCsv(f) === null) continue;
         try {
           fs.unlinkSync(path.join(dir, f));
           result.cacheFilesRemoved++;

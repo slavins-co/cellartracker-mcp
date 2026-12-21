@@ -236,7 +236,14 @@ describe("old shared exports are removed after an account's export", () => {
     fs.mkdirSync(d, { recursive: true });
     return d;
   };
-  const seedOld = () => OLD.forEach((f) => fs.writeFileSync(path.join(dir(), f), "old"));
+  const HOUR = 3600;
+  const seedOld = (files = OLD, hoursAgo = 72) =>
+    files.forEach((f) => {
+      const p = path.join(dir(), f);
+      fs.writeFileSync(p, "old");
+      const t = Date.now() / 1000 - hoursAgo * HOUR;
+      fs.utimesSync(p, t, t);
+    });
   const rootFiles = () => fs.readdirSync(dir()).filter((f) => f !== "account-0123456789abcdef").sort();
 
   it("removes them once every table is exported", async () => {
@@ -258,6 +265,34 @@ describe("old shared exports are removed after an account's export", () => {
     expect(rootFiles()).toEqual([...OLD].sort());
   });
 
+  it("keeps old copies of a table this account can't export, which can't be downloaded again", async () => {
+    const kept = ["Availability_20260101_120000.csv", "Availability_20260102_120000.csv"];
+    seedOld([...OLD, ...kept]);
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL) =>
+      new Response(
+        new URL(String(url)).searchParams.get("Table") === "Availability"
+          ? "<html><body>This requires a CellarTracker Subscription.</body></html>"
+          : "iWine,Wine\n123,Test\n",
+        { status: 200, headers: { "content-type": "text/csv; charset=utf-8" } }
+      )
+    ));
+    const paths = await exportAll("user", "pass", accountDir());
+    expect(paths.Availability).toBeUndefined();
+    expect(rootFiles()).toEqual(kept);
+  });
+
+  it("keeps everything while another install is still writing there", async () => {
+    seedOld();
+    seedOld(["Notes_latest.csv"], 47);
+    stubFetchSuccess();
+    await exportAll("user", "pass", accountDir());
+    expect(rootFiles()).toEqual([...OLD, "Notes_latest.csv"].sort());
+
+    seedOld(["Notes_latest.csv"], 49);
+    await exportAll("user", "pass", accountDir());
+    expect(rootFiles()).toEqual([]);
+  });
+
   it("keeps them while a fresh cache is being served", async () => {
     seedFreshCache(accountDir());
     seedOld();
@@ -269,8 +304,11 @@ describe("old shared exports are removed after an account's export", () => {
 
   it("leaves unrelated files, near-miss names and other accounts alone", async () => {
     const mine = ["budget_latest.csv", "List_report_final.csv", "List_latest.csv.bak", "notes.txt"];
-    mine.forEach((f) => fs.writeFileSync(path.join(dir(), f), "mine"));
-    fs.mkdirSync(path.join(dir(), "Notes_latest.csv")); // a directory with an export's name
+    // All old enough to go, so only their names protect them.
+    seedOld([...OLD, ...mine]);
+    const lookalike = path.join(dir(), "Notes_latest.csv"); // a directory with an export's name
+    fs.mkdirSync(lookalike);
+    fs.utimesSync(lookalike, 0, 0);
     const other = path.join(accountDir("fedcba9876543210"), "List_latest.csv");
     fs.writeFileSync(other, "other account");
     stubFetchSuccess();

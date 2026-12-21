@@ -279,31 +279,44 @@ export async function fetchTable(
 export const ACCOUNT_DIR = /^account-[0-9a-f]{16}$/;
 
 /**
- * True for the exact names saveCsv() writes: `<Table>_YYYYMMDD_HHMMSS.csv` or
+ * The table a cached file holds, or null if it isn't one of ours. Matches only
+ * the exact names saveCsv() writes: `<Table>_YYYYMMDD_HHMMSS.csv` or
  * `<Table>_latest.csv`. Nothing else may be deleted: a shared CT_CACHE_DIR may
  * hold unrelated files, some with the same prefix.
  */
-export function isTableCsv(fileName: string): boolean {
+export function tableOfCsv(fileName: string): string | null {
   const m = /^([A-Za-z]+)_(?:\d{8}_\d{6}|latest)\.csv$/.exec(fileName);
-  return m !== null && Object.hasOwn(TABLES, m[1]);
+  return m !== null && Object.hasOwn(TABLES, m[1]) ? m[1] : null;
 }
+
+/** A shared export newer than this means an older install is still using the cache root. */
+const SHARED_EXPORT_IDLE_MS = 48 * 3600 * 1000;
 
 /**
  * Delete the exports that versions before per-account directories left in the
- * cache root. Nothing reads them any more, and they hold the user's cellar.
- * An older install still using them just exports again.
+ * cache root. Nothing in this version reads them, and they hold the user's cellar.
+ *
+ * Only tables in `exported` go: copies of one this account can't export any
+ * more (Availability, once a subscription lapses) can't be downloaded again.
+ * And nothing goes while the root is still being written to, since an older
+ * install would lose files in the middle of its own export.
  */
-function removeOldSharedExports(accountDir: string): void {
+function removeOldSharedExports(accountDir: string, exported: Record<string, string>): void {
   // Only an account directory has the cache root as its parent.
   if (!ACCOUNT_DIR.test(path.basename(accountDir))) return;
   const root = path.dirname(accountDir);
   let files: string[];
   try {
-    files = fs.readdirSync(root).filter(isTableCsv);
+    files = fs.readdirSync(root).filter((f) => tableOfCsv(f) !== null);
+    const inUse = files.some(
+      (f) => Date.now() - fs.statSync(path.join(root, f)).mtimeMs < SHARED_EXPORT_IDLE_MS
+    );
+    if (inUse) return;
   } catch {
     return;
   }
   for (const f of files) {
+    if (!Object.hasOwn(exported, tableOfCsv(f)!)) continue;
     try {
       fs.unlinkSync(path.join(root, f));
     } catch {
@@ -407,7 +420,7 @@ export async function exportAll(
     const p = paths[i];
     if (p !== null) results[tableNames[i]] = p;
   }
-  removeOldSharedExports(cacheDir);
+  removeOldSharedExports(cacheDir, results);
   return results;
 }
 
