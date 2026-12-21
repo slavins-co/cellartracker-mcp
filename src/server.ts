@@ -52,6 +52,7 @@ import {
   drinkingPriority,
   maturityStatus,
   foldDiacritics,
+  loadDatedTable,
   loadTable,
   mostRecentDeliveryDate,
   pendingOrders,
@@ -68,15 +69,30 @@ async function getFreshPaths(): Promise<Record<string, string>> {
   return ensureFresh(username, password, cacheDir);
 }
 
+/** Append a `loadDatedTable()` note to a tool result, in both the text and the structured output. */
+function withDateNote<T extends Record<string, unknown>>(
+  dateNote: string | null,
+  result: { content: { type: "text"; text: string }[]; structuredContent: T }
+): { content: { type: "text"; text: string }[]; structuredContent: T & { dateNote?: string } } {
+  if (!dateNote) return result;
+  return {
+    content: [...result.content, { type: "text", text: dateNote }],
+    structuredContent: { ...result.structuredContent, dateNote },
+  };
+}
+
 /**
  * Load the Availability table if this account can export it. CellarTracker
  * only exports it to subscribers; without it, tools fall back to the List
  * table's own windows and CT score, and say so in `note`.
  */
-function loadAvailability(paths: Record<string, string>): { rows: Row[]; note: string | null } {
-  if (paths.Availability) return { rows: loadTable(paths.Availability), note: null };
+function loadAvailability(
+  paths: Record<string, string>
+): { rows: Row[]; note: string | null; dateNote: string | null } {
+  if (paths.Availability) return { ...loadDatedTable(paths.Availability), note: null };
   return {
     rows: [],
+    dateNote: null,
     note:
       "Note: CellarTracker exports the Availability table (professional scores and " +
       "drinkability index) only to accounts with an active CellarTracker subscription, " +
@@ -446,10 +462,10 @@ export function createServer(): McpServer {
           total === 0
             ? "No wines found matching your search criteria."
             : `No wines at offset ${off} (${total} total match your search). Try a smaller offset.`;
-        return {
+        return withDateNote(avail.dateNote, {
           content: [{ type: "text", text }],
           structuredContent: { total, offset: off, count: 0, wines: [] },
-        };
+        });
       }
 
       const lines = [`Found ${total} wine(s) in your cellar:\n`];
@@ -461,10 +477,10 @@ export function createServer(): McpServer {
       if (footer) lines.push(footer);
       if (avail.note) lines.push("", avail.note);
 
-      return {
+      return withDateNote(avail.dateNote, {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: { total, offset: off, count: shown.length, wines: shown.map(toWineRow) },
-      };
+      });
     }
   );
 
@@ -502,10 +518,10 @@ export function createServer(): McpServer {
       prioritized = prioritized.slice(0, maxResults);
 
       if (prioritized.length === 0) {
-        return {
+        return withDateNote(avail.dateNote, {
           content: [{ type: "text", text: "No wines found matching your criteria." }],
           structuredContent: { recommendations: [] },
-        };
+        });
       }
 
       let header = "Drinking Recommendations";
@@ -561,10 +577,10 @@ export function createServer(): McpServer {
       }
       if (avail.note) lines.push(avail.note);
 
-      return {
+      return withDateNote(avail.dateNote, {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: { recommendations },
-      };
+      });
     }
   );
 
@@ -692,7 +708,7 @@ export function createServer(): McpServer {
     },
     async ({ query, store, date_from, date_to }) => {
       const paths = await getFreshPaths();
-      const purchaseRows = loadTable(paths.Purchase);
+      const { rows: purchaseRows, dateNote } = loadDatedTable(paths.Purchase);
 
       const filters: Record<string, string | undefined> = {};
       if (query) filters.Wine = query;
@@ -738,7 +754,7 @@ export function createServer(): McpServer {
         }
       }
 
-      return {
+      return withDateNote(dateNote, {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: {
           totalSpent: summary.total_spent,
@@ -751,7 +767,7 @@ export function createServer(): McpServer {
           })),
           recent: summary.recent.map((r) => toPurchaseRow(r, "PurchaseDate")),
         },
-      };
+      });
     }
   );
 
@@ -773,7 +789,7 @@ export function createServer(): McpServer {
     },
     async ({ date_from, date_to, store }) => {
       const paths = await getFreshPaths();
-      const purchaseRows = loadTable(paths.Purchase);
+      const { rows: purchaseRows, dateNote } = loadDatedTable(paths.Purchase);
 
       const today = new Date();
       const iso = (d: Date) => d.toISOString().slice(0, 10);
@@ -805,14 +821,14 @@ export function createServer(): McpServer {
         }
       }
 
-      return {
+      return withDateNote(dateNote, {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: {
           total: summary.line_count,
           rows: summary.deliveries.map((r) => toPurchaseRow(r, "DeliveryDate")),
           ...(mostRecent ? { mostRecentDelivery: mostRecent } : {}),
         },
-      };
+      });
     }
   );
 
@@ -832,7 +848,7 @@ export function createServer(): McpServer {
     },
     async ({ store }) => {
       const paths = await getFreshPaths();
-      const pendingRows = loadTable(paths.Pending);
+      const { rows: pendingRows, dateNote } = loadDatedTable(paths.Pending);
 
       const scoped = store ? search(pendingRows, { StoreName: store }) : pendingRows;
       const summary = pendingOrders(scoped);
@@ -854,13 +870,13 @@ export function createServer(): McpServer {
         }
       }
 
-      return {
+      return withDateNote(dateNote, {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: {
           total: summary.line_count,
           rows: summary.orders.map((r) => toPurchaseRow(r, "PurchaseDate")),
         },
-      };
+      });
     }
   );
 
@@ -899,7 +915,7 @@ export function createServer(): McpServer {
       const maxResults = clampLimit(max_results, 25);
       const off = clampOffset(offset);
       const paths = await getFreshPaths();
-      const bottleRows = loadTable(paths.Bottles);
+      const { rows: bottleRows, dateNote } = loadDatedTable(paths.Bottles);
 
       const matches = bottleDetails(
         bottleRows,
@@ -918,7 +934,7 @@ export function createServer(): McpServer {
           (location || bin) &&
           bottleDetails(bottleRows, { location, bin }, "all").length === 0;
         if (locationBinMissed) {
-          return {
+          return withDateNote(dateNote, {
             content: [
               {
                 type: "text",
@@ -930,19 +946,19 @@ export function createServer(): McpServer {
               },
             ],
             structuredContent: emptyResult,
-          };
+          });
         }
-        return {
+        return withDateNote(dateNote, {
           content: [{ type: "text", text: "No bottles found matching your criteria." }],
           structuredContent: emptyResult,
-        };
+        });
       }
 
       const total = matches.length;
       const shown = matches.slice(off, off + maxResults);
 
       if (shown.length === 0) {
-        return {
+        return withDateNote(dateNote, {
           content: [
             {
               type: "text",
@@ -950,7 +966,7 @@ export function createServer(): McpServer {
             },
           ],
           structuredContent: { total, offset: off, count: 0, bottles: [] },
-        };
+        });
       }
 
       const stateLabel = (row: Row): string =>
@@ -978,10 +994,10 @@ export function createServer(): McpServer {
       const footer = paginationFooter(off, shown.length, total);
       if (footer) lines.push(footer);
 
-      return {
+      return withDateNote(dateNote, {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: { total, offset: off, count: shown.length, bottles: shown.map(toBottleRow) },
-      };
+      });
     }
   );
 
@@ -1067,19 +1083,23 @@ export function createServer(): McpServer {
       const maxResults = clampLimit(max_results, 25);
       const off = clampOffset(offset);
       const paths = await getFreshPaths();
-      const consumedRows = loadTable(paths.Consumed);
+      const { rows: consumedRows, dateNote } = loadDatedTable(paths.Consumed);
 
       const filters: Record<string, string | undefined> = {};
       if (query) filters.Wine = query;
       if (color) filters.Color = color;
       let results = search(consumedRows, filters);
 
-      // Date range filter on Consumed column (M/D/YYYY → YYYY-MM-DD for comparison)
+      // Date range filter on Consumed column (ISO after loadTable normalizes it)
       if (date_from) {
         results = results.filter((r) => toIsoDate(r.Consumed) >= date_from);
       }
       if (date_to) {
-        results = results.filter((r) => toIsoDate(r.Consumed) <= date_to);
+        // An unknown date ("") sorts before every bound, so exclude it explicitly.
+        results = results.filter((r) => {
+          const d = toIsoDate(r.Consumed);
+          return d !== "" && d <= date_to;
+        });
       }
 
       // Sort by consumption date descending
@@ -1093,10 +1113,10 @@ export function createServer(): McpServer {
           total === 0
             ? "No consumption records found matching your criteria."
             : `No consumption records at offset ${off} (${total} total match your criteria). Try a smaller offset.`;
-        return {
+        return withDateNote(dateNote, {
           content: [{ type: "text", text }],
           structuredContent: { total, offset: off, count: 0, rows: [] },
-        };
+        });
       }
 
       const lines = [`Found ${total} consumption record(s):\n`];
@@ -1119,10 +1139,10 @@ export function createServer(): McpServer {
       const footer = paginationFooter(off, shown.length, total);
       if (footer) lines.push(footer);
 
-      return {
+      return withDateNote(dateNote, {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: { total, offset: off, count: shown.length, rows: shown.map(toConsumptionRow) },
-      };
+      });
     }
   );
 
@@ -1149,7 +1169,7 @@ export function createServer(): McpServer {
       const maxResults = clampLimit(max_results, 25);
       const off = clampOffset(offset);
       const paths = await getFreshPaths();
-      const notesRows = loadTable(paths.Notes);
+      const { rows: notesRows, dateNote } = loadDatedTable(paths.Notes);
 
       const filters: Record<string, string | undefined> = {};
       if (query) filters.Wine = query;
@@ -1164,7 +1184,7 @@ export function createServer(): McpServer {
         });
       }
 
-      // Sort by tasting date descending (M/D/YYYY → YYYY-MM-DD for comparison)
+      // Sort by tasting date descending (ISO after loadTable normalizes it)
       results.sort((a, b) => toIsoDate(b.TastingDate).localeCompare(toIsoDate(a.TastingDate)));
 
       const total = results.length;
@@ -1175,10 +1195,10 @@ export function createServer(): McpServer {
           total === 0
             ? "No tasting notes found matching your criteria."
             : `No tasting notes at offset ${off} (${total} total match your criteria). Try a smaller offset.`;
-        return {
+        return withDateNote(dateNote, {
           content: [{ type: "text", text }],
           structuredContent: { total, offset: off, count: 0, rows: [] },
-        };
+        });
       }
 
       const lines = [`Found ${total} tasting note(s):\n`];
@@ -1201,10 +1221,10 @@ export function createServer(): McpServer {
       const footer = paginationFooter(off, shown.length, total);
       if (footer) lines.push(footer);
 
-      return {
+      return withDateNote(dateNote, {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: { total, offset: off, count: shown.length, rows: shown.map(toTastingRow) },
-      };
+      });
     }
   );
 

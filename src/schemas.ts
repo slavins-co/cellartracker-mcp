@@ -93,7 +93,11 @@ export type TastingRow = z.infer<typeof tastingRowSchema>;
 
 // --- Per-tool output shapes (pass directly as registerTool's outputSchema) ---
 
+/** Present only when the export's date order had to be assumed. */
+const dateNoteField = z.string().optional();
+
 export const searchCellarShape = {
+  dateNote: dateNoteField,
   total: z.number(),
   offset: z.number(),
   count: z.number(),
@@ -112,6 +116,7 @@ export const drinkingRecommendationSchema = wineRowSchema.extend({
 export type DrinkingRecommendation = z.infer<typeof drinkingRecommendationSchema>;
 
 export const drinkingRecommendationsShape = {
+  dateNote: dateNoteField,
   recommendations: z.array(drinkingRecommendationSchema),
 };
 
@@ -129,6 +134,7 @@ export const cellarStatsShape = {
 };
 
 export const purchaseHistoryShape = {
+  dateNote: dateNoteField,
   totalSpent: z.number(),
   bottleCount: z.number(),
   avgPrice: z.number(),
@@ -139,17 +145,20 @@ export const purchaseHistoryShape = {
 };
 
 export const recentDeliveriesShape = {
+  dateNote: dateNoteField,
   total: z.number(),
   rows: z.array(purchaseRowSchema),
   mostRecentDelivery: z.string().optional(),
 };
 
 export const incomingOrdersShape = {
+  dateNote: dateNoteField,
   total: z.number(),
   rows: z.array(purchaseRowSchema),
 };
 
 export const bottleDetailsShape = {
+  dateNote: dateNoteField,
   total: z.number(),
   offset: z.number(),
   count: z.number(),
@@ -162,6 +171,7 @@ export const getWishlistShape = {
 };
 
 export const consumptionHistoryShape = {
+  dateNote: dateNoteField,
   total: z.number(),
   offset: z.number(),
   count: z.number(),
@@ -169,6 +179,7 @@ export const consumptionHistoryShape = {
 };
 
 export const tastingNotesShape = {
+  dateNote: dateNoteField,
   total: z.number(),
   offset: z.number(),
   count: z.number(),
