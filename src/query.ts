@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parse } from "csv-parse/sync";
+import { TABLES } from "./exporter.js";
 
 export type Row = Record<string, string>;
 
@@ -52,6 +53,16 @@ export type DateOrder = "MDY" | "DMY";
 
 const SLASH_DATE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/;
 
+/**
+ * The export columns CellarTracker fills with dates. Only these are read as
+ * evidence of the date order, and only these are rewritten: a bin label or a
+ * note that happens to look like a date is the user's own text.
+ */
+const DATE_COLUMNS = [
+  "PurchaseDate", "DeliveryDate", "Consumed", "ConsumptionDate", "TastingDate",
+  "EventDate", "EventEndDate", "BeginConsume", "EndConsume", "BeginDrink", "EndDrink",
+];
+
 /** The mixed-order warning prints once per process, not on every load. */
 let warnedMixedOrder = false;
 
@@ -68,8 +79,8 @@ export function detectDateOrder(rows: Row[]): DateOrder | null {
   let dayFirst = false;
   let monthFirst = false;
   for (const row of rows) {
-    for (const value of Object.values(row)) {
-      const m = SLASH_DATE.exec(value.trim());
+    for (const col of DATE_COLUMNS) {
+      const m = SLASH_DATE.exec((row[col] ?? "").trim());
       if (!m) continue;
       if (parseInt(m[1], 10) > 12) dayFirst = true;
       if (parseInt(m[2], 10) > 12) monthFirst = true;
@@ -98,10 +109,11 @@ export function detectDateOrder(rows: Row[]): DateOrder | null {
  * come after: nothing yet confirms those follow the setting too.
  */
 const SIBLING_PRIORITY = ["Purchase", "Consumed", "Notes", "Bottles", "Pending"];
-const siblingRank = (name: string) => {
-  const i = SIBLING_PRIORITY.indexOf(name.replace(/_latest\.csv$/, ""));
-  return i === -1 ? SIBLING_PRIORITY.length : i;
-};
+/** Known tables only: a shared CT_CACHE_DIR may hold unrelated files. */
+const SIBLING_TABLES = [
+  ...SIBLING_PRIORITY,
+  ...Object.keys(TABLES).filter((t) => !SIBLING_PRIORITY.includes(t)),
+];
 
 /** Detected order per sibling cache file, keyed on path + mtime. */
 const siblingOrderCache = new Map<string, DateOrder | null>();
@@ -109,7 +121,7 @@ const siblingOrderCache = new Map<string, DateOrder | null>();
 /**
  * Decide the date order for one table. Its own values come first. A small
  * table (one pending order dated 10/12/2026) often can't decide on its own,
- * so the other `<Table>_latest.csv` files in the same cache directory, which
+ * so the other known `<Table>_latest.csv` files in the same cache directory, which
  * come from the same account and therefore the same setting, decide next.
  * With no evidence anywhere, M/D/YYYY: CellarTracker's default, and what
  * this server has always assumed.
@@ -120,14 +132,9 @@ export function resolveDateOrder(rows: Row[], csvPath?: string): DateOrder {
   if (csvPath) {
     const dir = path.dirname(csvPath);
     const self = path.basename(csvPath);
-    let names: string[] = [];
-    try {
-      names = fs.readdirSync(dir).filter((f) => f.endsWith("_latest.csv") && f !== self)
-        .sort((a, b) => siblingRank(a) - siblingRank(b) || a.localeCompare(b));
-    } catch {
-      names = [];
-    }
-    for (const name of names) {
+    for (const table of SIBLING_TABLES) {
+      const name = `${table}_latest.csv`;
+      if (name === self) continue;
       const p = path.join(dir, name);
       let key: string;
       try {
@@ -136,7 +143,13 @@ export function resolveDateOrder(rows: Row[], csvPath?: string): DateOrder {
         continue;
       }
       if (!siblingOrderCache.has(key)) {
-        siblingOrderCache.set(key, detectDateOrder(parseCsv(fs.readFileSync(p, "utf-8"))));
+        let detected: DateOrder | null = null;
+        try {
+          detected = detectDateOrder(parseCsv(fs.readFileSync(p, "utf-8")));
+        } catch {
+          // An unreadable sibling is no evidence; it must not fail this table.
+        }
+        siblingOrderCache.set(key, detected);
       }
       const order = siblingOrderCache.get(key);
       if (order) return order;
@@ -146,15 +159,15 @@ export function resolveDateOrder(rows: Row[], csvPath?: string): DateOrder {
 }
 
 /**
- * Rewrite every slash-formatted date in `rows` to YYYY-MM-DD using `order`,
+ * Rewrite the slash-formatted dates in the date columns of `rows` to YYYY-MM-DD using `order`,
  * in place. Values that are impossible in that order (month 13, 31 February)
  * are left as they are, so `toIsoDate()` warns about them and treats them as
  * unknown rather than inventing a date.
  */
 export function normalizeSlashDates(rows: Row[], order: DateOrder): void {
   for (const row of rows) {
-    for (const [col, value] of Object.entries(row)) {
-      const m = SLASH_DATE.exec(value.trim());
+    for (const col of DATE_COLUMNS) {
+      const m = SLASH_DATE.exec((row[col] ?? "").trim());
       if (!m) continue;
       const [, a, b, y] = m;
       const iso = isoIfValid(y, order === "DMY" ? b : a, order === "DMY" ? a : b);
@@ -463,7 +476,11 @@ export function spendSummary(
     filtered = filtered.filter((r) => toIsoDate(r.PurchaseDate) >= dateFrom);
   }
   if (dateTo) {
-    filtered = filtered.filter((r) => toIsoDate(r.PurchaseDate) <= dateTo);
+    // An unknown date ("") sorts before every bound, so exclude it explicitly.
+    filtered = filtered.filter((r) => {
+      const d = toIsoDate(r.PurchaseDate);
+      return d !== "" && d <= dateTo;
+    });
   }
 
   let total = 0;

@@ -853,6 +853,17 @@ describe("structured output — data tools (fixture cache)", () => {
     expect(textOf(page2)).not.toMatch(/Pass offset=/);
   });
 
+  it("consumption-history leaves unknown dates out of a date_to-only query", async () => {
+    const file = path.join(tmpDir, "Consumed_latest.csv");
+    try {
+      fs.writeFileSync(file, "iWine,Consumed,Wine\n1,3/31/2019,Old\n2,,Undated\n3,2/30/2026,Impossible\n");
+      const r = await call("consumption-history", { date_to: "2020-12-31" });
+      expect((r.structuredContent as { total: number }).total).toBe(1);
+    } finally {
+      fs.writeFileSync(file, FIXTURES.Consumed);
+    }
+  });
+
   it("consumption-history offset beyond the total returns a non-misleading message", async () => {
     const r = await call("consumption-history", { offset: 10 });
     const sc = r.structuredContent as { total: number; offset: number; count: number };

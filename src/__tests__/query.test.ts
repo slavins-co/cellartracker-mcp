@@ -1011,8 +1011,33 @@ describe("detectDateOrder", () => {
   });
 
   it("ignores ISO dates, years and non-date text", () => {
-    const rows: Row[] = [{ a: "2026-12-10", b: "2028", c: "Wine 13/14", d: "" }];
+    const rows: Row[] = [{ PurchaseDate: "2026-12-10", BeginConsume: "2028", DeliveryDate: "13/14", EndConsume: "" }];
     expect(detectDateOrder(rows)).toBeNull();
+  });
+});
+
+describe("date-like text outside the date columns", () => {
+  it("is not evidence of the date order", () => {
+    const rows: Row[] = [{ PurchaseDate: "10/12/2026", Bin: "31/12/2025", PurchaseNote: "31/12/2025" }];
+    expect(detectDateOrder(rows)).toBeNull();
+    rows.push({ PurchaseDate: "3/31/2026", Bin: "", PurchaseNote: "" });
+    expect(detectDateOrder(rows)).toBe("MDY");
+  });
+
+  it("is never rewritten", () => {
+    const rows: Row[] = [{ PurchaseDate: "1/2/2024", Bin: "1/2/2024", BottleNote: "12/10/2024" }];
+    normalizeSlashDates(rows, "MDY");
+    expect(rows[0]).toEqual({ PurchaseDate: "2024-01-02", Bin: "1/2/2024", BottleNote: "12/10/2024" });
+  });
+});
+
+describe("spendSummary with unknown dates", () => {
+  it("leaves blank and impossible dates out of a date_to-only query", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const row = (PurchaseDate: string): Row => ({ PurchaseDate, Price: "10", Quantity: "1" });
+    const result = spendSummary([row("2019-05-01"), row("31/03/2026"), row("")], undefined, "2020-12-31");
+    expect(result.recent.map((r) => r.PurchaseDate)).toEqual(["2019-05-01"]);
+    spy.mockRestore();
   });
 });
 
@@ -1097,6 +1122,19 @@ describe("resolveDateOrder and loadTable", () => {
     const pending = write("Pending_latest.csv", purchaseCsv(["10/12/2026"]));
     expect(loadTable(pending)[0].PurchaseDate).toBe("2026-10-12");
     expect(resolveDateOrder([])).toBe("MDY");
+  });
+
+  it("ignores files that are not CellarTracker tables", () => {
+    write("budget_latest.csv", purchaseCsv(["31/12/2025"]));
+    const pending = write("Pending_latest.csv", purchaseCsv(["10/12/2026"]));
+    expect(loadTable(pending)[0].PurchaseDate).toBe("2026-10-12");
+  });
+
+  it("skips a corrupt sibling and asks the next one", () => {
+    write("Purchase_latest.csv", 'iWine,PurchaseDate\n1,"31/03/2026\n');
+    write("Consumed_latest.csv", "iWine,Consumed\n1,31/3/2026\n");
+    const pending = write("Pending_latest.csv", purchaseCsv(["10/12/2026"]));
+    expect(loadTable(pending)[0].PurchaseDate).toBe("2026-12-10");
   });
 
   it("ignores timestamped history files when looking at siblings", () => {

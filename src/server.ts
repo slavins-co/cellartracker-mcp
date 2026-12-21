@@ -1071,7 +1071,11 @@ export function createServer(): McpServer {
         results = results.filter((r) => toIsoDate(r.Consumed) >= date_from);
       }
       if (date_to) {
-        results = results.filter((r) => toIsoDate(r.Consumed) <= date_to);
+        // An unknown date ("") sorts before every bound, so exclude it explicitly.
+        results = results.filter((r) => {
+          const d = toIsoDate(r.Consumed);
+          return d !== "" && d <= date_to;
+        });
       }
 
       // Sort by consumption date descending
