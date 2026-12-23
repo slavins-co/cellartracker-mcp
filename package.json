@@ -41,7 +41,7 @@
     "url": "https://github.com/slavins-co/cellartracker-mcp/issues"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": "^22.12.0 || >=24"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.6.0",

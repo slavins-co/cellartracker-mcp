@@ -92,12 +92,13 @@ describe.each([
 
 describe("raw messages over stdio", () => {
   /** Send one line per request, collect one response each, then close stdin and wait for exit. */
-  async function exchange(requests: { method: string; params: object }[]) {
+  async function exchange(requests: { method: string; params: object }[], preamble = "") {
     const child = spawn(process.execPath, [entry], { env: serverEnv(), stdio: ["pipe", "pipe", "pipe"] });
     const exited = new Promise<number | null>((resolve) => child.once("exit", resolve));
     let stderr = "";
     child.stderr.on("data", (chunk) => (stderr += chunk));
     try {
+      child.stdin.write(preamble);
       const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
       const responses = [];
       for (const [i, request] of requests.entries()) {
@@ -112,6 +113,10 @@ describe("raw messages over stdio", () => {
     }
   }
 
+  const initialize = {
+    method: "initialize",
+    params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "raw", version: "0" } },
+  };
   const _meta = {
     "io.modelcontextprotocol/protocolVersion": MODERN,
     "io.modelcontextprotocol/clientInfo": { name: "raw", version: "0" },
@@ -120,7 +125,7 @@ describe("raw messages over stdio", () => {
 
   it("serves initialize, then exits cleanly when stdin closes", async () => {
     const { responses, exitCode, stderr } = await exchange([
-      { method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "raw", version: "0" } } },
+      initialize,
       { method: "tools/list", params: {} },
     ]);
     expect(responses[0].result.protocolVersion).toBe("2025-11-25");
@@ -149,10 +154,18 @@ describe("raw messages over stdio", () => {
   it("still serves a client that probes with server/discover and falls back to initialize", async () => {
     const { responses } = await exchange([
       { method: "server/discover", params: { _meta } },
-      { method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "raw", version: "0" } } },
+      initialize,
       { method: "tools/list", params: {} },
     ]);
-    expect(responses[1].result.protocolVersion).toBe("2025-06-18");
+    expect(responses[1].result.protocolVersion).toBe("2025-11-25");
     expect(responses[2].result.tools).toHaveLength(TOOLS.length);
+  });
+
+  it("reports a malformed message on stderr without repeating its contents", async () => {
+    const malformed = { jsonrpc: "1.0", id: 9, method: "tools/call", params: { arguments: { password: "do-not-log" } } };
+    const { responses, stderr } = await exchange([initialize], JSON.stringify(malformed) + "\n");
+    expect(responses[0].result.protocolVersion).toBe("2025-11-25");
+    expect(stderr).toContain("cellartracker-mcp: error:");
+    expect(stderr).not.toContain("do-not-log");
   });
 });

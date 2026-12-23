@@ -14,7 +14,7 @@ updates:
         dependency-type: "production"
         update-types: ["minor", "patch"]
     ignore:
-      # @types/node must track the runtime (Node >=18, CI on 20), never lead it.
+      # @types/node must track the runtime (Node >=22.12, CI on 22), never lead it.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
     # Major bumps for everything else stay UNgrouped on purpose: each surfaces as

@@ -155,3 +155,11 @@ When a task needs to verify an actual CellarTracker URL pattern resolves (e.g. p
 
 ## Unstubbed Tests Can Reach the Real CellarTracker
 - A cache-only test starts making requests as soon as a table looks out of date. The exporter and server test files replace `globalThis.fetch` with one that throws, and `vi.unstubAllGlobals()` restores that one. Do the same in any new test file that calls a tool.
+
+## MCP SDK v2: What Differs From the 1.x Entries Above
+- Imports: `McpServer` from `@modelcontextprotocol/server`, `serveStdio` from `@modelcontextprotocol/server/stdio`, and in tests `Client` and `InMemoryTransport` from `@modelcontextprotocol/client`. Both halves of an `InMemoryTransport` pair must come from the same package. `@modelcontextprotocol/sdk` is gone, so file paths and the `tools/list` post-processing described in earlier entries no longer apply.
+- `InMemoryTransport` speaks only the legacy protocol. Anything about the 2026-07-28 revision has to be tested by spawning `dist/index.js`, as `stdio.test.ts` does. Pin the client (`versionNegotiation: { mode: { pin: "2026-07-28" } }`), because `"auto"` falls back to `initialize` and hides a broken modern path.
+- `serveStdio` calls `createServer()` when the first message arrives, not at startup, and twice for a client that probes with `server/discover` and then falls back. Keep `createServer()` free of side effects. If it throws, the client sees only "Internal server error"; the cause goes to `onerror`.
+- Closing stdin now aborts requests still in flight, and they get no answer. A shell pipe such as `echo '...' | node dist/index.js` can lose slow answers; keep stdin open until they arrive.
+- An unknown tool is a JSON-RPC error (`-32602`), not an `isError` result, and SDK messages no longer start with `MCP error -32602:`.
+- The codemod (`npx @modelcontextprotocol/codemod v1-to-v2 .`) re-indents every schema it wraps. This repo has no formatter, so apply its `z.object()` wraps by hand to keep the diff readable. (Issue #115)
