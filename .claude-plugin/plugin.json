@@ -1,9 +1,17 @@
 {
   "name": "cellartracker-mcp",
   "description": "CellarTracker wine cellar management — MCP tools for inventory, drinking recommendations, purchase history, and wishlist. Includes skills for data interpretation and purchase evaluation.",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "author": {
     "name": "Brad Slavin"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "userConfig": {
+    "use_saved_data": {
+      "type": "boolean",
+      "title": "Use saved data when CellarTracker is slow",
+      "description": "On: answer from the last saved copy and say how old it is. Off: wait for current data, or return an error.",
+      "default": true
+    }
+  }
 }
