@@ -30,6 +30,14 @@
           "isRequired": false,
           "isSecret": true,
           "format": "string"
+        },
+        {
+          "name": "CT_USE_SAVED_DATA",
+          "description": "Set to false to never answer from saved data over 24 hours old.",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "boolean",
+          "default": "true"
         }
       ]
     }

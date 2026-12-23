@@ -96,8 +96,16 @@ export type TastingRow = z.infer<typeof tastingRowSchema>;
 /** Present only when the export's date order had to be assumed. */
 const dateNoteField = z.string().optional();
 
+/** Present only when professional scores and drinkability data are missing: says why. */
+const availabilityNoteField = z.string().optional();
+
+/** Present only when the answer uses a saved copy that may be missing recent changes. */
+const staleNoteField = z.string().optional();
+
 export const searchCellarShape = {
+  availabilityNote: availabilityNoteField,
   dateNote: dateNoteField,
+  staleNote: staleNoteField,
   total: z.number(),
   offset: z.number(),
   count: z.number(),
@@ -116,11 +124,14 @@ export const drinkingRecommendationSchema = wineRowSchema.extend({
 export type DrinkingRecommendation = z.infer<typeof drinkingRecommendationSchema>;
 
 export const drinkingRecommendationsShape = {
+  availabilityNote: availabilityNoteField,
   dateNote: dateNoteField,
+  staleNote: staleNoteField,
   recommendations: z.array(drinkingRecommendationSchema),
 };
 
 export const cellarStatsShape = {
+  staleNote: staleNoteField,
   totalBottles: z.number(),
   totalValue: z.number(),
   uniqueWines: z.number(),
@@ -135,6 +146,7 @@ export const cellarStatsShape = {
 
 export const purchaseHistoryShape = {
   dateNote: dateNoteField,
+  staleNote: staleNoteField,
   totalSpent: z.number(),
   bottleCount: z.number(),
   avgPrice: z.number(),
@@ -146,6 +158,7 @@ export const purchaseHistoryShape = {
 
 export const recentDeliveriesShape = {
   dateNote: dateNoteField,
+  staleNote: staleNoteField,
   total: z.number(),
   rows: z.array(purchaseRowSchema),
   mostRecentDelivery: z.string().optional(),
@@ -153,12 +166,14 @@ export const recentDeliveriesShape = {
 
 export const incomingOrdersShape = {
   dateNote: dateNoteField,
+  staleNote: staleNoteField,
   total: z.number(),
   rows: z.array(purchaseRowSchema),
 };
 
 export const bottleDetailsShape = {
   dateNote: dateNoteField,
+  staleNote: staleNoteField,
   total: z.number(),
   offset: z.number(),
   count: z.number(),
@@ -166,12 +181,14 @@ export const bottleDetailsShape = {
 };
 
 export const getWishlistShape = {
+  staleNote: staleNoteField,
   count: z.number(),
   wines: z.array(wishlistRowSchema),
 };
 
 export const consumptionHistoryShape = {
   dateNote: dateNoteField,
+  staleNote: staleNoteField,
   total: z.number(),
   offset: z.number(),
   count: z.number(),
@@ -180,6 +197,7 @@ export const consumptionHistoryShape = {
 
 export const tastingNotesShape = {
   dateNote: dateNoteField,
+  staleNote: staleNoteField,
   total: z.number(),
   offset: z.number(),
   count: z.number(),
@@ -187,11 +205,16 @@ export const tastingNotesShape = {
 };
 
 export const refreshDataShape = {
-  refreshedAt: z.string(),
+  /** Absent when no table had been refreshed by the time the tool answered. */
+  refreshedAt: z.string().optional(),
   serverVersion: z.string(),
   tables: z.array(
     z.object({ name: z.string(), rows: z.number(), description: z.string() })
   ),
+  /** Tables whose export was still downloading when the tool answered. */
+  stillDownloading: z.array(z.string()).optional(),
+  /** Tables that could not be refreshed. Their earlier copies are kept. */
+  failed: z.array(z.object({ name: z.string(), error: z.string() })).optional(),
 };
 
 export const setupCredentialsShape = {

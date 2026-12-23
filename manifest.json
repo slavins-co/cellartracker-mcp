@@ -21,7 +21,8 @@
       "args": ["${__dirname}/dist/index.js"],
       "env": {
         "CT_USERNAME": "${user_config.ct_username}",
-        "CT_PASSWORD": "${user_config.ct_password}"
+        "CT_PASSWORD": "${user_config.ct_password}",
+        "CT_USE_SAVED_DATA": "${user_config.ct_use_saved_data}"
       }
     }
   },
@@ -51,6 +52,13 @@
       "description": "Your CellarTracker password",
       "required": true,
       "sensitive": true
+    },
+    "ct_use_saved_data": {
+      "type": "boolean",
+      "title": "Use saved data when CellarTracker is slow",
+      "description": "On: answer from the last saved copy and say how old it is. Off: wait for current data, or return an error.",
+      "default": true,
+      "required": false
     }
   }
 }

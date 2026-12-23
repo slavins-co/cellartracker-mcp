@@ -8,17 +8,18 @@ import { z } from "zod";
 
 import fs from "node:fs";
 import { createRequire } from "node:module";
-import path from "node:path";
 
-import { clearUserData, getCacheDir, getConfigDir, getCredentials, looksLikeTemplate } from "./config.js";
+import { clearUserData, getCacheDir, getConfigDir, getCredentials, looksLikeTemplate, useSavedData } from "./config.js";
 import {
   AuthError,
+  REFUSED,
   SubscriptionError,
   TABLES,
-  ensureFresh,
-  exportAll,
   fetchTable,
-  skippedTables,
+  dropRefreshes,
+  loadTables,
+  refreshAll,
+  tableStatus,
 } from "./exporter.js";
 import {
   type WineRow,
@@ -63,11 +64,36 @@ import {
   vintageLabel,
 } from "./query.js";
 
-/** Load credentials and ensure cache is fresh. Returns table paths. */
-async function getFreshPaths(): Promise<Record<string, string>> {
+/** Load the signed-in account's copy of the given tables. See `loadTables()`. */
+async function getTables(
+  required: string[],
+  optional: string[] = []
+): Promise<{ paths: Record<string, string>; staleNote: string | null }> {
   const { username, password } = getCredentials();
-  const cacheDir = getCacheDir(username);
-  return ensureFresh(username, password, cacheDir);
+  return loadTables(username, password, getCacheDir(username), required, optional, useSavedData());
+}
+
+/**
+ * Wrap a data tool's handler: load the tables it reads, pass it their paths, and
+ * add a note to whatever it returns when that data may be behind. Name every table
+ * the handler reads, as it can't see the others. One it can do without goes in
+ * `optional`, and may then have no path.
+ */
+function withTables<A, R extends { content: { type: "text"; text: string }[]; structuredContent?: object }>(
+  required: string[],
+  handler: (args: A, paths: Record<string, string>) => R,
+  optional: string[] = []
+): (args: A) => Promise<R> {
+  return async (args) => {
+    const { paths, staleNote } = await getTables(required, optional);
+    const result = handler(args, paths);
+    if (!staleNote) return result;
+    return {
+      ...result,
+      content: [...result.content, { type: "text" as const, text: staleNote }],
+      ...(result.structuredContent && { structuredContent: { ...result.structuredContent, staleNote } }),
+    };
+  };
 }
 
 /**
@@ -100,21 +126,25 @@ function withDateNote<T extends Record<string, unknown>>(
 }
 
 /**
- * Load the Availability table if this account can export it. CellarTracker
- * only exports it to subscribers; without it, tools fall back to the List
- * table's own windows and CT score, and say so in `note`.
+ * Load the Availability table if there is one. CellarTracker only exports it to
+ * subscribers, and it may not have arrived yet; without it, tools fall back to
+ * the List table's own windows and CT score, and say why in `note`.
  */
 function loadAvailability(
   paths: Record<string, string>
 ): { rows: Row[]; note: string | null; dateNote: string | null } {
   if (paths.Availability) return { ...loadDatedTable(paths.Availability), note: null };
+  const reason =
+    paths.Availability === REFUSED
+      ? "CellarTracker exports the Availability table (professional scores and drinkability " +
+        "index) only to accounts with an active CellarTracker subscription"
+      : "the Availability table (professional scores and drinkability index) could not be loaded yet";
   return {
     rows: [],
     dateNote: null,
     note:
-      "Note: CellarTracker exports the Availability table (professional scores and " +
-      "drinkability index) only to accounts with an active CellarTracker subscription, " +
-      "so these results use the drinking windows and CT score from your cellar list alone.",
+      `Note: ${reason}, so these results use the drinking windows and CT score from your ` +
+      "cellar list alone.",
   };
 }
 
@@ -381,6 +411,8 @@ function fmtWine(row: Row, includeScores = false): string {
 const require = createRequire(import.meta.url);
 const { version } = require("../package.json") as { version: string };
 
+const CACHE_META_URI = "cellartracker://meta/cache";
+
 const JSON_SCHEMA_2020_12 = "https://json-schema.org/draft/2020-12/schema";
 
 /** Create and configure the MCP server with all 13 tools. */
@@ -435,8 +467,7 @@ export function createServer(): McpServer {
       outputSchema: searchCellarShape,
       annotations: { title: "Search Cellar", readOnlyHint: true, openWorldHint: true },
     },
-    async ({ query, color, region, varietal, location, vintage_min, vintage_max, offset }) => {
-      const paths = await getFreshPaths();
+    withTables(["List"], ({ query, color, region, varietal, location, vintage_min, vintage_max, offset }, paths) => {
       const listRows = loadTable(paths.List);
 
       const filters: Record<string, string | undefined> = {};
@@ -497,9 +528,15 @@ export function createServer(): McpServer {
 
       return withDateNote(avail.dateNote, {
         content: [{ type: "text", text: lines.join("\n") }],
-        structuredContent: { total, offset: off, count: shown.length, wines: shown.map(toWineRow) },
+        structuredContent: {
+          total,
+          offset: off,
+          count: shown.length,
+          wines: shown.map(toWineRow),
+          ...(avail.note && { availabilityNote: avail.note }),
+        },
       });
-    }
+    }, ["Availability"])
   );
 
   // --- drinking-recommendations ---
@@ -521,9 +558,8 @@ export function createServer(): McpServer {
       outputSchema: drinkingRecommendationsShape,
       annotations: { title: "Drinking Recommendations", readOnlyHint: true, openWorldHint: true },
     },
-    async ({ color, occasion, max_results }) => {
+    withTables(["List"], ({ color, occasion, max_results }, paths) => {
       const maxResults = max_results ?? 10;
-      const paths = await getFreshPaths();
       let listRows = loadTable(paths.List);
       const avail = loadAvailability(paths);
 
@@ -597,9 +633,9 @@ export function createServer(): McpServer {
 
       return withDateNote(avail.dateNote, {
         content: [{ type: "text", text: lines.join("\n") }],
-        structuredContent: { recommendations },
+        structuredContent: { recommendations, ...(avail.note && { availabilityNote: avail.note }) },
       });
-    }
+    }, ["Availability"])
   );
 
   // --- cellar-stats ---
@@ -615,8 +651,7 @@ export function createServer(): McpServer {
       outputSchema: cellarStatsShape,
       annotations: { title: "Cellar Statistics", readOnlyHint: true, openWorldHint: true },
     },
-    async ({ group_by }) => {
-      const paths = await getFreshPaths();
+    withTables(["List"], ({ group_by }, paths) => {
       const listRows = loadTable(paths.List);
 
       const columnMap: Record<string, string> = {
@@ -704,7 +739,7 @@ export function createServer(): McpServer {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: breakdown ? { ...stats, breakdown } : stats,
       };
-    }
+    })
   );
 
   // --- purchase-history ---
@@ -724,8 +759,7 @@ export function createServer(): McpServer {
       outputSchema: purchaseHistoryShape,
       annotations: { title: "Purchase History", readOnlyHint: true, openWorldHint: true },
     },
-    async ({ query, store, date_from, date_to }) => {
-      const paths = await getFreshPaths();
+    withTables(["Purchase"], ({ query, store, date_from, date_to }, paths) => {
       const { rows: purchaseRows, dateNote } = loadDatedTable(paths.Purchase);
 
       const filters: Record<string, string | undefined> = {};
@@ -786,7 +820,7 @@ export function createServer(): McpServer {
           recent: summary.recent.map((r) => toPurchaseRow(r, "PurchaseDate")),
         },
       });
-    }
+    })
   );
 
   // --- recent-deliveries ---
@@ -805,8 +839,7 @@ export function createServer(): McpServer {
       outputSchema: recentDeliveriesShape,
       annotations: { title: "Recent Deliveries", readOnlyHint: true, openWorldHint: true },
     },
-    async ({ date_from, date_to, store }) => {
-      const paths = await getFreshPaths();
+    withTables(["Purchase"], ({ date_from, date_to, store }, paths) => {
       const { rows: purchaseRows, dateNote } = loadDatedTable(paths.Purchase);
 
       // DeliveryDate is a calendar date with no time zone, so "today" is the
@@ -848,7 +881,7 @@ export function createServer(): McpServer {
           ...(mostRecent ? { mostRecentDelivery: mostRecent } : {}),
         },
       });
-    }
+    })
   );
 
   // --- incoming-orders ---
@@ -865,8 +898,7 @@ export function createServer(): McpServer {
       outputSchema: incomingOrdersShape,
       annotations: { title: "Incoming Orders", readOnlyHint: true, openWorldHint: true },
     },
-    async ({ store }) => {
-      const paths = await getFreshPaths();
+    withTables(["Pending"], ({ store }, paths) => {
       const { rows: pendingRows, dateNote } = loadDatedTable(paths.Pending);
 
       const scoped = store ? search(pendingRows, { StoreName: store }) : pendingRows;
@@ -896,7 +928,7 @@ export function createServer(): McpServer {
           rows: summary.orders.map((r) => toPurchaseRow(r, "PurchaseDate")),
         },
       });
-    }
+    })
   );
 
   // --- bottle-details ---
@@ -930,10 +962,9 @@ export function createServer(): McpServer {
       outputSchema: bottleDetailsShape,
       annotations: { title: "Bottle Details", readOnlyHint: true, openWorldHint: true },
     },
-    async ({ query, location, bin, size, barcode, state, max_results, offset }) => {
+    withTables(["Bottles"], ({ query, location, bin, size, barcode, state, max_results, offset }, paths) => {
       const maxResults = clampLimit(max_results, 25);
       const off = clampOffset(offset);
-      const paths = await getFreshPaths();
       const { rows: bottleRows, dateNote } = loadDatedTable(paths.Bottles);
 
       const matches = bottleDetails(
@@ -1017,7 +1048,7 @@ export function createServer(): McpServer {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: { total, offset: off, count: shown.length, bottles: shown.map(toBottleRow) },
       });
-    }
+    })
   );
 
   // --- get-wishlist ---
@@ -1032,8 +1063,7 @@ export function createServer(): McpServer {
       outputSchema: getWishlistShape,
       annotations: { title: "View Wishlist", readOnlyHint: true, openWorldHint: true },
     },
-    async ({ query }) => {
-      const paths = await getFreshPaths();
+    withTables(["Tag"], ({ query }, paths) => {
       const tagRows = loadTable(paths.Tag);
 
       let wishlist = tagRows.filter((r) => (r.ListName ?? "") === "*Wishlist");
@@ -1075,7 +1105,7 @@ export function createServer(): McpServer {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: { count: wishlist.length, wines: wishlist.map(toWishlistRow) },
       };
-    }
+    })
   );
 
   // --- consumption-history ---
@@ -1098,10 +1128,9 @@ export function createServer(): McpServer {
       outputSchema: consumptionHistoryShape,
       annotations: { title: "Consumption History", readOnlyHint: true, openWorldHint: true },
     },
-    async ({ query, color, date_from, date_to, max_results, offset }) => {
+    withTables(["Consumed"], ({ query, color, date_from, date_to, max_results, offset }, paths) => {
       const maxResults = clampLimit(max_results, 25);
       const off = clampOffset(offset);
-      const paths = await getFreshPaths();
       const { rows: consumedRows, dateNote } = loadDatedTable(paths.Consumed);
 
       const filters: Record<string, string | undefined> = {};
@@ -1162,7 +1191,7 @@ export function createServer(): McpServer {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: { total, offset: off, count: shown.length, rows: shown.map(toConsumptionRow) },
       });
-    }
+    })
   );
 
   // --- tasting-notes ---
@@ -1184,10 +1213,9 @@ export function createServer(): McpServer {
       outputSchema: tastingNotesShape,
       annotations: { title: "Tasting Notes", readOnlyHint: true, openWorldHint: true },
     },
-    async ({ query, color, min_rating, max_results, offset }) => {
+    withTables(["Notes"], ({ query, color, min_rating, max_results, offset }, paths) => {
       const maxResults = clampLimit(max_results, 25);
       const off = clampOffset(offset);
-      const paths = await getFreshPaths();
       const { rows: notesRows, dateNote } = loadDatedTable(paths.Notes);
 
       const filters: Record<string, string | undefined> = {};
@@ -1244,7 +1272,7 @@ export function createServer(): McpServer {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: { total, offset: off, count: shown.length, rows: shown.map(toTastingRow) },
       });
-    }
+    })
   );
 
   // --- refresh-data ---
@@ -1253,7 +1281,8 @@ export function createServer(): McpServer {
     {
       description:
         "Force refresh all CellarTracker data from the server. " +
-        "Downloads fresh CSV exports for all 8 tables regardless of cache age.",
+        "Downloads fresh CSV exports for all 8 tables regardless of cache age. " +
+        "On a large account some tables can still be downloading when this returns; they finish in the background.",
       inputSchema: {},
       outputSchema: refreshDataShape,
       annotations: { title: "Refresh Cellar Data", readOnlyHint: true, openWorldHint: true },
@@ -1261,29 +1290,66 @@ export function createServer(): McpServer {
     async () => {
       const { username, password } = getCredentials();
       const cacheDir = getCacheDir(username);
-      const paths = await exportAll(username, password, cacheDir);
+      const outcomes = await refreshAll(username, password, cacheDir);
+      const failures = outcomes.filter((o) => o.status === "failed");
+      // Nothing worked: one cause (a rejected login, an outage), so one message.
+      if (failures.length === outcomes.length) throw failures[0].error;
 
       const now = new Date();
       const timestamp = `${localDate(now)} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
 
-      const lines = [`Data refreshed at ${timestamp}`, ""];
       const tables: { name: string; rows: number; description: string }[] = [];
-      for (const [tableName, tablePath] of Object.entries(paths)) {
-        const rows = loadTable(tablePath);
-        const desc = TABLES[tableName].desc;
-        lines.push(`  ${tableName.padEnd(15)} ${String(rows.length).padStart(6)} rows  (${desc})`);
-        tables.push({ name: tableName, rows: rows.length, description: desc });
-      }
-      for (const tableName of skippedTables(paths)) {
+      const tableLines = outcomes.map((o) => {
+        const name = `  ${o.table.padEnd(15)}`;
+        switch (o.status) {
+          case "refreshed": {
+            const rows = loadTable(o.path).length;
+            const desc = TABLES[o.table].desc;
+            tables.push({ name: o.table, rows, description: desc });
+            return `${name} ${String(rows).padStart(6)} rows  (${desc})`;
+          }
+          case "refused":
+            return `${name}  skipped  (needs an active CellarTracker subscription)`;
+          case "running":
+            return `${name}  still downloading`;
+          case "failed":
+            return `${name}  FAILED  (${o.error.message})`;
+        }
+      });
+      const stillDownloading = outcomes.filter((o) => o.status === "running").map((o) => o.table);
+
+      const lines = [
+        tables.length === 0
+          ? "No data refreshed yet"
+          : stillDownloading.length + failures.length === 0
+            ? `Data refreshed at ${timestamp}`
+            : `Data partly refreshed at ${timestamp}`,
+        "",
+        ...tableLines,
+      ];
+      if (stillDownloading.length > 0) {
         lines.push(
-          `  ${tableName.padEnd(15)}  skipped  (needs an active CellarTracker subscription)`
+          "",
+          "The tables still downloading will finish in the background. Until then, tools use the last saved copy."
         );
+      }
+      if (failures.length > 0) {
+        lines.push("", "The failed tables were not updated. Tools use the last saved copy, if there is one.");
       }
       lines.push("", `Server: cellartracker-mcp v${version}`);
 
       return {
         content: [{ type: "text", text: lines.join("\n") }],
-        structuredContent: { refreshedAt: timestamp, serverVersion: version, tables },
+        structuredContent: {
+          ...(tables.length > 0 && { refreshedAt: timestamp }),
+          serverVersion: version,
+          tables,
+          ...(stillDownloading.length > 0 && { stillDownloading }),
+          ...(failures.length > 0 && {
+            failed: failures.map((f) => ({ name: f.table, error: f.error.message })),
+          }),
+        },
+        ...(failures.length > 0 && { isError: true }),
       };
     }
   );
@@ -1383,6 +1449,7 @@ export function createServer(): McpServer {
         if (process.platform !== "win32") {
           fs.chmodSync(envPath, 0o600);
         }
+        dropRefreshes();
 
         // Warn if env vars are set (they take priority over the config file)
         const envWarning =
@@ -1482,11 +1549,14 @@ export function createServer(): McpServer {
         mimeType: "text/csv",
       },
       async (uri) => {
-        const paths = await getFreshPaths();
-        if (!paths[tableName]) throw new SubscriptionError(tableName);
+        const { paths, staleNote } = await getTables([tableName]);
+        if (paths[tableName] === REFUSED) throw new SubscriptionError(tableName);
         const csvText = fs.readFileSync(paths[tableName], "utf-8");
         return {
-          contents: [{ uri: uri.href, mimeType: "text/csv", text: csvText }],
+          contents: [
+            { uri: uri.href, mimeType: "text/csv", text: csvText },
+            ...(staleNote ? [{ uri: CACHE_META_URI, mimeType: "text/plain", text: staleNote }] : []),
+          ],
         };
       }
     );
@@ -1494,13 +1564,14 @@ export function createServer(): McpServer {
 
   server.registerResource(
     "cache-meta",
-    "cellartracker://meta/cache",
+    CACHE_META_URI,
     {
       title: "Cache metadata",
-      description: "Per-table freshness timestamps and server version for the cached CellarTracker export.",
+      description: "Per-table freshness for the cached CellarTracker export: when it was saved, whether it is out of date, " +
+        "whether a refresh is running, and why the last refresh failed. Also the server version.",
       mimeType: "application/json",
     },
-    // A local stat of the cache dir, not getFreshPaths() — this lets a caller check
+    // A local stat of the cache dir, not getTables() — this lets a caller check
     // freshness before deciding whether reading a table resource is worth the cost of
     // the network refresh that read would trigger, rather than paying that cost just
     // to find out. No credentials required either, since nothing here touches the network.
@@ -1512,14 +1583,14 @@ export function createServer(): McpServer {
       } catch {
         // No credentials yet
       }
-      const tables: Record<string, { lastModified: string | null }> = {};
-      for (const tableName of Object.keys(TABLES)) {
-        const latestPath = cacheDir && path.join(cacheDir, `${tableName}_latest.csv`);
-        tables[tableName] = {
-          lastModified:
-            latestPath && fs.existsSync(latestPath) ? fs.statSync(latestPath).mtime.toISOString() : null,
-        };
-      }
+      const tables = Object.fromEntries(
+        Object.keys(TABLES).map((table) => [
+          table,
+          cacheDir
+            ? tableStatus(cacheDir, table)
+            : { lastModified: null, stale: true, refreshing: false, lastError: null },
+        ])
+      );
       const body = JSON.stringify({ serverVersion: version, tables }, null, 2);
       return {
         contents: [{ uri: uri.href, mimeType: "application/json", text: body }],

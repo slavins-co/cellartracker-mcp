@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { TABLES } from "./exporter.js";
+import { TABLES, dropRefreshes } from "./exporter.js";
 
 /** Detect unresolved MCP client template strings like "${CT_USERNAME}". */
 export function looksLikeTemplate(value: string): boolean {
@@ -127,6 +127,15 @@ export function getCredentials(): { username: string; password: string } {
   );
 }
 
+/**
+ * Whether tools may answer from saved data over 24 hours old while a refresh is
+ * slow or failing. On unless CT_USE_SAVED_DATA turns it off. Anything else,
+ * including a template the client left unresolved, leaves it on.
+ */
+export function useSavedData(): boolean {
+  return !/^(false|off|no|0)$/i.test((process.env.CT_USE_SAVED_DATA ?? "").trim());
+}
+
 /** Result of clearing user data. */
 export interface ClearResult {
   credentials: "deleted" | "not_found" | "failed";
@@ -149,6 +158,8 @@ function isNotFound(e: unknown): boolean {
  */
 export function clearUserData(opts: { credentials: boolean; cache: boolean }): ClearResult {
   const result: ClearResult = { credentials: "not_found", cacheFilesRemoved: 0, notDeleted: [], notReadable: [] };
+  // A refresh still running would go on using the login, and write wine data back.
+  dropRefreshes();
 
   if (opts.credentials) {
     const envPath = path.join(getConfigDir(), ".env");
@@ -166,10 +177,10 @@ export function clearUserData(opts: { credentials: boolean; cache: boolean }): C
   if (opts.cache) {
     const root = getCacheRoot();
     // Only remove known table CSVs matching exporter.ts's exact naming
-    // convention (`<Table>_YYYYMMDD_HHMMSS.csv` or `<Table>_latest.csv`) —
+    // convention (`<Table>_YYYYMMDD_HHMMSS.csv`, `<Table>_latest.csv` or `<Table>_refused`) —
     // a shared CT_CACHE_DIR may hold unrelated same-prefix files that must survive.
     const tablePatterns = Object.keys(TABLES).map(
-      (t) => new RegExp(`^${t}_(\\d{8}_\\d{6}|latest)\\.csv$`)
+      (t) => new RegExp(`^${t}_((\\d{8}_\\d{6}|latest)\\.csv|refused)$`)
     );
     const isTableCsv = (f: string): boolean => tablePatterns.some((re) => re.test(f));
     // Every account's directory, plus the root itself, where versions before

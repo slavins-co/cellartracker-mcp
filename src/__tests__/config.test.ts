@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { looksLikeTemplate, loadEnvFile, getCacheDir, getCredentials, clearUserData } from "../config.js";
+import { looksLikeTemplate, loadEnvFile, getCacheDir, getCredentials, clearUserData, useSavedData } from "../config.js";
 
 // ---------------------------------------------------------------------------
 // looksLikeTemplate
@@ -27,6 +27,26 @@ describe("looksLikeTemplate", () => {
     expect(looksLikeTemplate("${}")).toBe(false);
     expect(looksLikeTemplate("prefix${VAR}")).toBe(false);
     expect(looksLikeTemplate("${VAR}suffix")).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// useSavedData
+// ---------------------------------------------------------------------------
+describe("useSavedData (CT_USE_SAVED_DATA)", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([undefined, "", "true", "on", "1", "${CT_USE_SAVED_DATA}", "${user_config.ct_use_saved_data}"])(
+    "is on for %j",
+    (value) => {
+      vi.stubEnv("CT_USE_SAVED_DATA", value);
+      expect(useSavedData()).toBe(true);
+    }
+  );
+
+  it.each(["false", "FALSE", " off ", "no", "0"])("is off for %j", (value) => {
+    vi.stubEnv("CT_USE_SAVED_DATA", value);
+    expect(useSavedData()).toBe(false);
   });
 });
 
