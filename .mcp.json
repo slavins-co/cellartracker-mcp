@@ -5,7 +5,8 @@
       "args": ["-y", "cellartracker-mcp@0.7.0"],
       "env": {
         "CT_USERNAME": "${CT_USERNAME}",
-        "CT_PASSWORD": "${CT_PASSWORD}"
+        "CT_PASSWORD": "${CT_PASSWORD}",
+        "CT_USE_SAVED_DATA": "${user_config.use_saved_data}"
       }
     }
   }

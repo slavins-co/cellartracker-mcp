@@ -112,7 +112,8 @@ Large cellars can take CellarTracker a while to export, so a tool doesn't wait f
 If you would rather wait than see an older copy, turn that off. Tools then wait up to 50 seconds for current data, and return an error if it doesn't arrive. Professional scores are the exception: if only those are missing, they are left out and the answer says so.
 
 - **Desktop Extension:** turn off *Use saved data when CellarTracker is slow* in the extension's settings.
-- **Claude Code plugin or another MCP client:** set the environment variable `CT_USE_SAVED_DATA=false`.
+- **Claude Code plugin:** turn off the same setting, which new sessions then use. In the Claude app, open the plugin's page and its *Settings* tab. In a terminal, run `/plugin configure cellartracker-mcp@cellartracker-mcp`.
+- **Another MCP client:** set the environment variable `CT_USE_SAVED_DATA=false`. The plugin ignores this variable and uses its own setting.
 
 The server can only access **your** data — inventory, purchases, notes, and wishlist. It cannot search CellarTracker's full wine database.
 
