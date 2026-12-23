@@ -95,7 +95,7 @@ function seedFreshCache(cacheDir: string, mtimeMs = Date.now()): void {
 }
 
 /** Backdate one table's `_latest.csv` to `hoursAgo` old (simulates a stale table). */
-function makeStale(cacheDir: string, table: string, hoursAgo = 48): void {
+function makeStale(cacheDir: string, table: string, hoursAgo = 30): void {
   const seconds = (Date.now() - hoursAgo * 3600 * 1000) / 1000;
   fs.utimesSync(path.join(cacheDir, `${table}_latest.csv`), seconds, seconds);
 }
@@ -692,10 +692,34 @@ describe("loadTables: slow exports don't hold up tool calls (issue #117)", () =>
 
   it("out-of-date data: names only the tables this call read", async () => {
     seedFreshCache(dir());
-    makeStale(dir(), "Consumed", 24 * 5);
+    makeStale(dir(), "Consumed", 40);
     stubTables({ Consumed: { afterMs: 24_000 } });
     expect((await load(dir(), ["List"])).staleNote).toBeNull();
-    expect((await load(dir(), ["Consumed"])).staleNote).toContain("5 days old (Consumed)");
+    expect((await load(dir(), ["Consumed"])).staleNote).toContain("40 hours old (Consumed)");
+  });
+});
+
+describe("loadTables: a saved copy over 2 days old (issue #117)", () => {
+  const dir = useTempCacheDir();
+  useSimulatedTime();
+  beforeEach(() => {
+    seedFreshCache(dir());
+    makeStale(dir(), "Consumed", 72);
+  });
+
+  it("waits for a slow refresh, or short sessions would never update the table", async () => {
+    stubTables({ Consumed: { afterMs: 24_000 } });
+    const r = await load(dir(), ["Consumed"]);
+    expect(read(r.paths.Consumed)).toBe(FRESH_CSV);
+    expect(r.staleNote).toBeNull();
+  });
+
+  it("is still used, with a note, when the refresh takes longer than a client allows", async () => {
+    stubTables({ Consumed: { afterMs: 70_000 } });
+    const r = await load(dir(), ["Consumed"]);
+    expect(read(r.paths.Consumed)).toBe(SAVED_CSV);
+    expect(r.staleNote).toContain("3 days old (Consumed)");
+    expect(r.ms).toBeLessThan(55_000);
   });
 });
 

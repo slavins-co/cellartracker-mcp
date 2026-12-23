@@ -411,6 +411,13 @@ const CALL_WAIT_MS = 50_000;
  */
 const STALE_WAIT_MS = 5_000;
 
+/**
+ * A saved copy older than this gets the full CALL_WAIT_MS before it is used. A
+ * client that ends its session right after the answer also ends the background
+ * refresh, so with only the short wait a slow table would never be updated.
+ */
+const OVERDUE_MS = 48 * 3600 * 1000;
+
 /** After a failed refresh, how long calls that can do without it leave it alone. */
 const RETRY_AFTER_MS = 5 * 60_000;
 
@@ -521,7 +528,7 @@ export const REFUSED = "";
  *
  * Every out-of-date table is refreshed, but the call waits only for its own: up
  * to STALE_WAIT_MS for one with a saved copy, up to CALL_WAIT_MS for one
- * without. An export that takes longer carries on for the next call. The other
+ * without, or whose copy is over OVERDUE_MS old. An export that takes longer carries on for the next call. The other
  * tables are refreshed too because `resolveDateOrder()` settles a small table's
  * date order from its siblings. One that was never downloaded gets STALE_WAIT_MS
  * to arrive, whichever tool asks.
@@ -559,7 +566,8 @@ export async function loadTables(
     // Also set when refresh-data started it, even if the saved copy is recent.
     const job = running.get(key);
     if (!job) continue;
-    if (mustHave || (!useSaved && wanted.includes(table))) fullWait.push(job);
+    const overdue = cached !== null && Date.now() - cached.checkedAt > OVERDUE_MS;
+    if (mustHave || (wanted.includes(table) && (overdue || !useSaved))) fullWait.push(job);
     else if (!cached || wanted.includes(table)) shortWait.push(job);
   }
   await Promise.all([settledWithin(fullWait, CALL_WAIT_MS), settledWithin(shortWait, STALE_WAIT_MS)]);

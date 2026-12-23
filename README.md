@@ -107,7 +107,7 @@ To customize the evaluator for your preferences, copy `skills/wine-purchase-eval
 
 CellarTracker has no official API. This server uses their [CSV export endpoint](https://support.cellartracker.com/article/29-exporting-data), which authenticates with your username and password over HTTPS. Data is cached locally, separately for each account. When you use a tool and the data is over 24 hours old, it is refreshed first.
 
-Large cellars can take CellarTracker a while to export, so a tool doesn't wait for a slow one. It answers from the saved copy, tells you how old that is, and finishes the refresh in the background. The first time you use a tool there is no saved copy, so it can take up to 50 seconds; if it says the export is still being prepared, ask again in a minute.
+Large cellars can take CellarTracker a while to export, so a tool doesn't wait for a slow one. It answers from the saved copy, tells you how old that is, and finishes the refresh in the background. If the copy is over 2 days old, it waits up to 50 seconds for new data first. The first time you use a tool there is no saved copy, so it can take up to 50 seconds; if it says the export is still being prepared, ask again in a minute.
 
 If you would rather wait than see an older copy, turn that off. Tools then wait up to 50 seconds for current data, and return an error if it doesn't arrive. Professional scores are the exception: if only those are missing, they are left out and the answer says so.
 
