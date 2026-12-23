@@ -200,6 +200,8 @@ export const setupCredentialsShape = {
 };
 
 export const clearUserDataShape = {
-  credentials: z.enum(["deleted", "not_found"]),
+  credentials: z.enum(["deleted", "not_found", "failed"]),
   cacheFilesRemoved: z.number(),
+  notDeleted: z.array(z.string()),
+  notReadable: z.array(z.string()),
 };

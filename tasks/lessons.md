@@ -144,3 +144,6 @@ When a task needs to verify an actual CellarTracker URL pattern resolves (e.g. p
 
 ## Per-Account Cache Directories (#175)
 - Exports live in `<cache root>/account-<hash of username>/`; get the path from `getCacheDir(username)`, never by joining the root yourself. Tests that seed `<Table>_latest.csv` files must put them there. An owner marker in one shared directory was tried first and dropped: two installs on different accounts (or one on an older version) could still overwrite each other's files.
+
+## A Table With No Rows Is a Header Row, Never a Blank Body (#184)
+- CellarTracker sends the column headers for a table with no rows, so `fetchTableOnce()` treats a blank HTTP 200 body as a retryable failure. Evidence: the empty-result fixtures of the reference client (`mathroule/cellartracker`, `tests/fixtures/*_empty.tsv`) for List, Pending, Purchase, Consumed, Bottles, Availability and Inventory. Notes and Tag have no fixture there, and none of this is checked against a live account. Fetch stubs must return at least a header row.

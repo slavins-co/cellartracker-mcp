@@ -82,6 +82,11 @@ function dateBound(description: string) {
     .describe(description);
 }
 
+/** The local calendar date as YYYY-MM-DD. `toISOString()` would give the UTC date. */
+function localDate(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
 /** Append a `loadDatedTable()` note to a tool result, in both the text and the structured output. */
 function withDateNote<T extends Record<string, unknown>>(
   dateNote: string | null,
@@ -804,10 +809,11 @@ export function createServer(): McpServer {
       const paths = await getFreshPaths();
       const { rows: purchaseRows, dateNote } = loadDatedTable(paths.Purchase);
 
-      const today = new Date();
-      const iso = (d: Date) => d.toISOString().slice(0, 10);
-      const to = date_to || iso(today);
-      const from = date_from || iso(new Date(Date.parse(to) - 30 * 864e5));
+      // DeliveryDate is a calendar date with no time zone, so "today" is the
+      // user's local date. Counting back 30 days is pure date arithmetic: both
+      // ends are midnight UTC, which daylight saving can't shift.
+      const to = date_to || localDate(new Date());
+      const from = date_from || new Date(Date.parse(to) - 30 * 864e5).toISOString().slice(0, 10);
 
       const scoped = store ? search(purchaseRows, { StoreName: store }) : purchaseRows;
       const summary = deliverySummary(scoped, from, to);
@@ -1258,7 +1264,7 @@ export function createServer(): McpServer {
       const paths = await exportAll(username, password, cacheDir);
 
       const now = new Date();
-      const timestamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
+      const timestamp = `${localDate(now)} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
 
       const lines = [`Data refreshed at ${timestamp}`, ""];
       const tables: { name: string; rows: number; description: string }[] = [];
@@ -1420,22 +1426,35 @@ export function createServer(): McpServer {
         });
 
         const parts: string[] = [];
-        if (result.credentials === "deleted") {
+        if (!(clear_credentials ?? true)) {
+          parts.push("Credentials file skipped.");
+        } else if (result.credentials === "deleted") {
           parts.push("Credentials file deleted.");
         } else if (result.credentials === "not_found") {
-          parts.push(clear_credentials ?? true
-            ? "No credentials file found."
-            : "Credentials file skipped.");
+          parts.push("No credentials file found.");
+        } else {
+          parts.push("Could not delete the credentials file. Your saved login may still be on this machine.");
         }
 
-        if (clear_cache ?? true) {
-          parts.push(
-            result.cacheFilesRemoved > 0
-              ? `Removed ${result.cacheFilesRemoved} cached file${result.cacheFilesRemoved === 1 ? "" : "s"}.`
-              : "No cached files found."
-          );
-        } else {
+        const { notDeleted, notReadable } = result;
+        const failed = notDeleted.length > 0 || notReadable.length > 0;
+        if (!(clear_cache ?? true)) {
           parts.push("Cache skipped.");
+        } else if (result.cacheFilesRemoved > 0) {
+          parts.push(`Removed ${result.cacheFilesRemoved} cached file${result.cacheFilesRemoved === 1 ? "" : "s"}.`);
+        } else if (notDeleted.length + notReadable.length === (result.credentials === "failed" ? 1 : 0)) {
+          parts.push("No cached files found.");
+        }
+        if (notDeleted.length > 0) {
+          parts.push("", "Could not delete these files. Delete them by hand:", ...notDeleted.map((p) => `  ${p}`));
+        }
+        if (notReadable.length > 0) {
+          // Name the files to look for: a shared CT_CACHE_DIR can hold other things.
+          parts.push(
+            "",
+            "Could not look inside these folders. Check them for exports with names like List_latest.csv:",
+            ...notReadable.map((p) => `  ${p}`)
+          );
         }
 
         return {
@@ -1443,7 +1462,10 @@ export function createServer(): McpServer {
           structuredContent: {
             credentials: result.credentials,
             cacheFilesRemoved: result.cacheFilesRemoved,
+            notDeleted,
+            notReadable,
           },
+          ...(failed ? { isError: true } : {}),
         };
       }
     );

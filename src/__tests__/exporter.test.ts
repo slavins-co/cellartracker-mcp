@@ -8,11 +8,13 @@ import {
   TABLES,
   ensureFresh,
   exportAll,
+  exportTable,
   fetchTable,
   getCacheAge,
   parseCharset,
   skippedTables,
 } from "../exporter.js";
+import { loadTable } from "../query.js";
 
 describe("parseCharset", () => {
   it("returns windows-1252 when content-type is null", () => {
@@ -573,5 +575,71 @@ describe("subscription-only export tables", () => {
     stubFetchSubscriptionGated(["List"]);
 
     await expect(exportAll("u", "p", dir())).rejects.toBeInstanceOf(SubscriptionError);
+  });
+});
+
+describe("blank export replies (issue #184)", () => {
+  const dir = useTempCacheDir();
+
+  /** Answer every table with a one-row CSV, except those listed in `bodies`. */
+  function stubBodies(bodies: Record<string, string>): ReturnType<typeof vi.fn> {
+    const mock = vi.fn(async (url: string | URL) => {
+      const table = new URL(String(url)).searchParams.get("Table") ?? "";
+      return new Response(bodies[table] ?? "iWine,Wine\n456,New\n", {
+        status: 200,
+        headers: { "content-type": "text/csv; charset=utf-8" },
+      });
+    });
+    vi.stubGlobal("fetch", mock);
+    return mock;
+  }
+
+  it.each([
+    ["no body", ""],
+    ["only whitespace", " \r\n\r\n"],
+  ])("rejects a reply with %s, names the table, and leaks no credentials", async (_label, body) => {
+    const mock = stubBodies({ List: body });
+    const error = await fetchTable("someone", "hunter2", TABLES.List.params, { baseDelayMs: 0 }).catch(
+      (e: Error) => e
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/'List'.*empty reply/);
+    expect((error as Error).message).not.toMatch(/hunter2|someone|https?:/);
+    expect(mock).toHaveBeenCalledTimes(3); // a blank reply is retried like any other glitch
+  });
+
+  it("recovers when only the first reply is blank", async () => {
+    const mock = vi
+      .fn()
+      .mockImplementationOnce(async () => new Response("", { status: 200 }))
+      .mockImplementation(async () => new Response("iWine,Wine\n1,Test\n", { status: 200 }));
+    vi.stubGlobal("fetch", mock);
+    await expect(fetchTable("u", "p", TABLES.List.params, { baseDelayMs: 0 })).resolves.toContain("1,Test");
+  });
+
+  it("keeps the good export already on disk", async () => {
+    seedFreshCache(dir());
+    const latest = path.join(dir(), "List_latest.csv");
+    const before = fs.readFileSync(latest, "utf-8");
+    stubBodies({ List: "" });
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void) => {
+      queueMicrotask(fn); // skip the retry backoff
+      return 0;
+    }) as never);
+    try {
+      await expect(exportTable("u", "p", "List", dir())).rejects.toThrow(/empty reply/);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(fs.readFileSync(latest, "utf-8")).toBe(before);
+  });
+
+  it("accepts a table that really has no rows, which arrives as a header row", async () => {
+    seedFreshCache(dir());
+    // CellarTracker sends the header with no trailing newline.
+    stubBodies({ Pending: "iWine,PurchaseDate,Wine" });
+    const latest = await exportTable("u", "p", "Pending", dir());
+    expect(fs.readFileSync(latest, "utf-8")).toBe("iWine,PurchaseDate,Wine");
+    expect(loadTable(latest)).toEqual([]);
   });
 });

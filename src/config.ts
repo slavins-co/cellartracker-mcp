@@ -129,24 +129,37 @@ export function getCredentials(): { username: string; password: string } {
 
 /** Result of clearing user data. */
 export interface ClearResult {
-  credentials: "deleted" | "not_found";
+  credentials: "deleted" | "not_found" | "failed";
   cacheFilesRemoved: number;
+  /** Files that couldn't be deleted. */
+  notDeleted: string[];
+  /** Cache directories that couldn't be read, so may still hold exports. */
+  notReadable: string[];
+}
+
+/** True when an fs error means there was nothing there, not that access failed. */
+function isNotFound(e: unknown): boolean {
+  return ["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "");
 }
 
 /**
  * Delete stored credentials and/or cached CSV exports.
- * Safe to call when files don't exist — reports what was found.
+ * Safe to call when files don't exist. Anything found but not deleted is
+ * reported, so nobody believes their login is gone while it is still on disk.
  */
 export function clearUserData(opts: { credentials: boolean; cache: boolean }): ClearResult {
-  const result: ClearResult = { credentials: "not_found", cacheFilesRemoved: 0 };
+  const result: ClearResult = { credentials: "not_found", cacheFilesRemoved: 0, notDeleted: [], notReadable: [] };
 
   if (opts.credentials) {
     const envPath = path.join(getConfigDir(), ".env");
     try {
       fs.unlinkSync(envPath);
       result.credentials = "deleted";
-    } catch {
-      result.credentials = "not_found";
+    } catch (e) {
+      if (!isNotFound(e)) {
+        result.credentials = "failed";
+        result.notDeleted.push(envPath);
+      }
     }
   }
 
@@ -162,30 +175,31 @@ export function clearUserData(opts: { credentials: boolean; cache: boolean }): C
     // Every account's directory, plus the root itself, where versions before
     // per-account directories kept their exports. The directories stay: an
     // export in progress still has to write into one.
-    const accountDirs = listDir(root).filter((f) => ACCOUNT_DIR.test(f));
-    for (const dir of [root, ...accountDirs.map((d) => path.join(root, d))]) {
-      for (const f of listDir(dir)) {
-        if (!isTableCsv(f)) continue;
-        try {
-          fs.unlinkSync(path.join(dir, f));
-          result.cacheFilesRemoved++;
-        } catch {
-          // Ignore individual removal errors
-        }
+    const listDir = (dir: string): string[] => {
+      try {
+        return fs.readdirSync(dir);
+      } catch (e) {
+        if (!isNotFound(e)) result.notReadable.push(dir);
+        return [];
+      }
+    };
+    const rootFiles = listDir(root);
+    const accountDirs = rootFiles.filter((f) => ACCOUNT_DIR.test(f)).map((d) => path.join(root, d));
+    const found = [
+      ...rootFiles.filter(isTableCsv).map((f) => path.join(root, f)),
+      ...accountDirs.flatMap((dir) => listDir(dir).filter(isTableCsv).map((f) => path.join(dir, f))),
+    ];
+    for (const file of found) {
+      try {
+        fs.unlinkSync(file);
+        result.cacheFilesRemoved++;
+      } catch (e) {
+        if (!isNotFound(e)) result.notDeleted.push(file);
       }
     }
   }
 
   return result;
-}
-
-/** File names in a directory, or none if it can't be read. */
-function listDir(dir: string): string[] {
-  try {
-    return fs.readdirSync(dir);
-  } catch {
-    return [];
-  }
 }
 
 /** Root of the CSV cache: CT_CACHE_DIR, or ~/.cache/cellartracker-mcp/exports/. */
