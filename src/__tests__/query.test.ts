@@ -581,13 +581,13 @@ describe("spendSummary", () => {
 
   it("computes per-store breakdown", () => {
     const rows = [
-      makePurchaseRow("Wine A", "20", "1", "K&L", "1/1/2026"),
-      makePurchaseRow("Wine B", "30", "2", "K&L", "2/1/2026"),
-      makePurchaseRow("Wine C", "50", "1", "Total Wine", "3/1/2026"),
+      makePurchaseRow("Wine A", "20", "1", "Store A & Co", "1/1/2026"),
+      makePurchaseRow("Wine B", "30", "2", "Store A & Co", "2/1/2026"),
+      makePurchaseRow("Wine C", "50", "1", "Store B", "3/1/2026"),
     ];
     const result = spendSummary(rows);
-    expect(result.by_store["K&L"]).toEqual({ total: 80, count: 3 });
-    expect(result.by_store["Total Wine"]).toEqual({ total: 50, count: 1 });
+    expect(result.by_store["Store A & Co"]).toEqual({ total: 80, count: 3 });
+    expect(result.by_store["Store B"]).toEqual({ total: 50, count: 1 });
   });
 
   it("returns zeros for empty input", () => {

@@ -456,8 +456,8 @@ const FIXTURES: Record<string, string> = {
   Purchase: csv(
     ["iWine", "PurchaseDate", "DeliveryDate", "StoreName", "Price", "Quantity", "Delivered", "Wine", "Vintage"],
     [
-      { iWine: "101", PurchaseDate: "6/1/2026", DeliveryDate: "6/15/2026", StoreName: "K&L", Price: "50", Quantity: "3", Delivered: "true", Wine: "Château Alpha", Vintage: "2018" },
-      { iWine: "102", PurchaseDate: "5/1/2026", DeliveryDate: "5/1/2026", StoreName: "Wine.com", Price: "30", Quantity: "6", Delivered: "false", Wine: "Domaine Beta", Vintage: "2020" },
+      { iWine: "101", PurchaseDate: "6/1/2026", DeliveryDate: "6/15/2026", StoreName: "Store A & Co", Price: "50", Quantity: "3", Delivered: "true", Wine: "Château Alpha", Vintage: "2018" },
+      { iWine: "102", PurchaseDate: "5/1/2026", DeliveryDate: "5/1/2026", StoreName: "Store B", Price: "30", Quantity: "6", Delivered: "false", Wine: "Domaine Beta", Vintage: "2020" },
     ]
   ),
   Consumed: csv(
@@ -793,7 +793,7 @@ describe("structured output — data tools (fixture cache)", () => {
     const r = await call("recent-deliveries", { date_from: "2026-01-01", date_to: "2026-12-31" });
     const sc = r.structuredContent as { total: number; rows: { store?: string }[] };
     expect(sc.total).toBe(1);
-    expect(sc.rows[0].store).toBe("K&L");
+    expect(sc.rows[0].store).toBe("Store A & Co");
   });
 
   it("incoming-orders returns pending rows", async () => {
