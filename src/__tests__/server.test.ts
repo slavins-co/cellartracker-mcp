@@ -940,6 +940,34 @@ describe("structured output — data tools (fixture cache)", () => {
     }
   });
 
+  it.each([
+    // Local date ahead of UTC (still the 19th there), then behind it (already the 20th).
+    ["Australia/Sydney", "2026-12-19T21:00:00Z", "Deliveries 2026-11-20 to 2026-12-20"],
+    ["America/New_York", "2026-12-20T01:00:00Z", "Deliveries 2026-11-19 to 2026-12-19"],
+  ])("recent-deliveries ends its default window on the local date in %s (issue #176)", async (tz, now, header) => {
+    const savedTz = process.env.TZ;
+    process.env.TZ = tz;
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(now) });
+    const purchases = path.join(accountDir(tmpDir), "Purchase_latest.csv");
+    try {
+      fs.writeFileSync(
+        purchases,
+        csv(["iWine", "DeliveryDate", "Quantity", "Delivered", "Wine"], [
+          { iWine: "1", DeliveryDate: "12/20/2026", Quantity: "1", Delivered: "true", Wine: "Delivered On The 20th" },
+        ])
+      );
+      const r = await call("recent-deliveries");
+      expect(textOf(r)).toContain(header);
+      const sc = r.structuredContent as { total: number };
+      expect(sc.total).toBe(header.endsWith("2026-12-20") ? 1 : 0);
+    } finally {
+      vi.useRealTimers();
+      fs.writeFileSync(purchases, FIXTURES.Purchase);
+      if (savedTz === undefined) delete process.env.TZ;
+      else process.env.TZ = savedTz;
+    }
+  });
+
   it("treats an empty date bound as not given", async () => {
     for (const tool of ["purchase-history", "recent-deliveries", "consumption-history"]) {
       const none = await call(tool, {});
