@@ -2,8 +2,7 @@
  * CellarTracker MCP Server — 13 tools for querying wine cellar data.
  */
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { ListToolsRequestSchema, type ListToolsResult } from "@modelcontextprotocol/sdk/types.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 
 import fs from "node:fs";
@@ -413,38 +412,12 @@ const { version } = require("../package.json") as { version: string };
 
 const CACHE_META_URI = "cellartracker://meta/cache";
 
-const JSON_SCHEMA_2020_12 = "https://json-schema.org/draft/2020-12/schema";
-
 /** Create and configure the MCP server with all 13 tools. */
 export function createServer(): McpServer {
   const server = new McpServer({
     name: "cellartracker",
     version,
   });
-
-  // SDK 1.x (through 1.31.0) hardcodes draft-07 `$schema` on every tool's input/output
-  // schema, but the MCP spec defaults to JSON Schema 2020-12 and strict clients reject
-  // draft-07 (#114). Relabel tools/list output as 2020-12; the emitted schemas are
-  // otherwise identical. Must wrap before the first registerTool, which installs the
-  // handler. Remove with the SDK v2 migration (v2 emits 2020-12 natively).
-  const setRequestHandler = server.server.setRequestHandler.bind(server.server);
-  type ListToolsHandler = Parameters<typeof setRequestHandler<typeof ListToolsRequestSchema>>[1];
-  server.server.setRequestHandler = ((schema, handler) => {
-    if ((schema as unknown) !== ListToolsRequestSchema) return setRequestHandler(schema, handler);
-    const listTools = handler as unknown as ListToolsHandler;
-    return setRequestHandler(ListToolsRequestSchema, async (request, extra) => {
-      const result = (await listTools(request, extra)) as ListToolsResult;
-      // Copy rather than mutate: the SDK reuses a module-level constant for tools without an input schema.
-      return {
-        ...result,
-        tools: result.tools.map((tool) => ({
-          ...tool,
-          inputSchema: { ...tool.inputSchema, $schema: JSON_SCHEMA_2020_12 },
-          ...(tool.outputSchema && { outputSchema: { ...tool.outputSchema, $schema: JSON_SCHEMA_2020_12 } }),
-        })),
-      };
-    });
-  }) as typeof server.server.setRequestHandler;
 
   // --- search-cellar ---
   server.registerTool(
@@ -454,7 +427,7 @@ export function createServer(): McpServer {
         "Search your wine cellar by name, color, region, varietal, location, or vintage range. " +
         "The region parameter searches across Country, Region, SubRegion, Appellation, and Locale fields. " +
         "Returns matching wines with details, up to 25 per page — pass offset to page through more.",
-      inputSchema: {
+      inputSchema: z.object({
         query: z.string().optional().describe("Wine name search term"),
         color: z.string().optional().describe("Filter by color (Red, White, Rosé)"),
         region: z.string().optional().describe("Region, country, or appellation"),
@@ -463,8 +436,8 @@ export function createServer(): McpServer {
         vintage_min: z.number().optional().describe("Minimum vintage year"),
         vintage_max: z.number().optional().describe("Maximum vintage year"),
         offset: z.number().optional().describe("Result offset for pagination (default 0)"),
-      },
-      outputSchema: searchCellarShape,
+      }),
+      outputSchema: z.object(searchCellarShape),
       annotations: { title: "Search Cellar", readOnlyHint: true, openWorldHint: true },
     },
     withTables(["List"], ({ query, color, region, varietal, location, vintage_min, vintage_max, offset }, paths) => {
@@ -550,12 +523,12 @@ export function createServer(): McpServer {
         "Status describes the listed window only; CellarTracker's drinkability index " +
         "(a bottle-count pacing number, not a maturity measure) is reported separately and only breaks ties. " +
         "Optionally filter by color.",
-      inputSchema: {
+      inputSchema: z.object({
         color: z.string().optional().describe("Filter by color"),
         occasion: z.string().optional().describe("Occasion description"),
         max_results: z.number().optional().describe("Maximum results (default 10)"),
-      },
-      outputSchema: drinkingRecommendationsShape,
+      }),
+      outputSchema: z.object(drinkingRecommendationsShape),
       annotations: { title: "Drinking Recommendations", readOnlyHint: true, openWorldHint: true },
     },
     withTables(["List"], ({ color, occasion, max_results }, paths) => {
@@ -645,10 +618,10 @@ export function createServer(): McpServer {
       description:
         "Get cellar statistics: total bottles, value, unique wines, and optional breakdowns. " +
         "Valid group_by options: color, country, region, varietal, location, bin, category.",
-      inputSchema: {
+      inputSchema: z.object({
         group_by: z.string().optional().describe("Breakdown dimension"),
-      },
-      outputSchema: cellarStatsShape,
+      }),
+      outputSchema: z.object(cellarStatsShape),
       annotations: { title: "Cellar Statistics", readOnlyHint: true, openWorldHint: true },
     },
     withTables(["List"], ({ group_by }, paths) => {
@@ -750,13 +723,13 @@ export function createServer(): McpServer {
         "Search purchase history with spending summary. " +
         "Filter by wine name, store, or date range (YYYY-MM-DD format). " +
         "Shows total spent, average price, per-store breakdown, and recent purchases.",
-      inputSchema: {
+      inputSchema: z.object({
         query: z.string().optional().describe("Wine name search"),
         store: z.string().optional().describe("Store name filter"),
         date_from: dateBound("Start date (YYYY-MM-DD)"),
         date_to: dateBound("End date (YYYY-MM-DD)"),
-      },
-      outputSchema: purchaseHistoryShape,
+      }),
+      outputSchema: z.object(purchaseHistoryShape),
       annotations: { title: "Purchase History", readOnlyHint: true, openWorldHint: true },
     },
     withTables(["Purchase"], ({ query, store, date_from, date_to }, paths) => {
@@ -831,12 +804,12 @@ export function createServer(): McpServer {
         "List wines actually delivered (received) in a date range, keyed on " +
         "DeliveryDate. Defaults to the last 30 days. Use this for 'what just " +
         "landed', unlike purchase-history which keys on order date.",
-      inputSchema: {
+      inputSchema: z.object({
         date_from: dateBound("Start delivery date (YYYY-MM-DD). Defaults to 30 days before date_to."),
         date_to: dateBound("End delivery date (YYYY-MM-DD). Defaults to today."),
         store: z.string().optional().describe("Store name filter"),
-      },
-      outputSchema: recentDeliveriesShape,
+      }),
+      outputSchema: z.object(recentDeliveriesShape),
       annotations: { title: "Recent Deliveries", readOnlyHint: true, openWorldHint: true },
     },
     withTables(["Purchase"], ({ date_from, date_to, store }, paths) => {
@@ -892,10 +865,10 @@ export function createServer(): McpServer {
         "List wines ordered but not yet received, from the Pending table. " +
         "Sorted oldest order first. Use this for 'what's on the way', unlike " +
         "recent-deliveries which shows what has already arrived.",
-      inputSchema: {
+      inputSchema: z.object({
         store: z.string().optional().describe("Store name filter"),
-      },
-      outputSchema: incomingOrdersShape,
+      }),
+      outputSchema: z.object(incomingOrdersShape),
       annotations: { title: "Incoming Orders", readOnlyHint: true, openWorldHint: true },
     },
     withTables(["Pending"], ({ store }, paths) => {
@@ -946,7 +919,7 @@ export function createServer(): McpServer {
         "— if a location/bin filter finds nothing, use cellar-stats with " +
         "group_by=location or group_by=bin to see the actual values in use. " +
         "Returns up to max_results per page (default 25) — pass offset to page through more.",
-      inputSchema: {
+      inputSchema: z.object({
         query: z.string().optional().describe("Wine name search term"),
         location: z.string().optional().describe("Storage location (e.g. 'Wine Fridge')"),
         bin: z.string().optional().describe("Specific bin/position (e.g. 'Drawer 2', '1-3')"),
@@ -958,8 +931,8 @@ export function createServer(): McpServer {
           .describe("Which bottles: 'cellar', 'consumed', or 'all' (default)"),
         max_results: z.number().optional().describe("Maximum results (default 25)"),
         offset: z.number().optional().describe("Result offset for pagination (default 0)"),
-      },
-      outputSchema: bottleDetailsShape,
+      }),
+      outputSchema: z.object(bottleDetailsShape),
       annotations: { title: "Bottle Details", readOnlyHint: true, openWorldHint: true },
     },
     withTables(["Bottles"], ({ query, location, bin, size, barcode, state, max_results, offset }, paths) => {
@@ -1057,10 +1030,10 @@ export function createServer(): McpServer {
     {
       description:
         "View your CellarTracker wishlist wines. Optionally search by wine name, region, or varietal.",
-      inputSchema: {
+      inputSchema: z.object({
         query: z.string().optional().describe("Search term"),
-      },
-      outputSchema: getWishlistShape,
+      }),
+      outputSchema: z.object(getWishlistShape),
       annotations: { title: "View Wishlist", readOnlyHint: true, openWorldHint: true },
     },
     withTables(["Tag"], ({ query }, paths) => {
@@ -1117,15 +1090,15 @@ export function createServer(): McpServer {
         "Filter by wine name, color, or date range. " +
         "Returns most recent consumptions first with tasting context, up to " +
         "max_results per page (default 25) — pass offset to page through more.",
-      inputSchema: {
+      inputSchema: z.object({
         query: z.string().optional().describe("Wine name search term"),
         color: z.string().optional().describe("Filter by color (Red, White, Rosé)"),
         date_from: dateBound("Start date (YYYY-MM-DD)"),
         date_to: dateBound("End date (YYYY-MM-DD)"),
         max_results: z.number().optional().describe("Maximum results (default 25)"),
         offset: z.number().optional().describe("Result offset for pagination (default 0)"),
-      },
-      outputSchema: consumptionHistoryShape,
+      }),
+      outputSchema: z.object(consumptionHistoryShape),
       annotations: { title: "Consumption History", readOnlyHint: true, openWorldHint: true },
     },
     withTables(["Consumed"], ({ query, color, date_from, date_to, max_results, offset }, paths) => {
@@ -1203,14 +1176,14 @@ export function createServer(): McpServer {
         "Filter by wine name, color, or minimum rating. " +
         "Returns notes with ratings, scores, and tasting details, up to " +
         "max_results per page (default 25) — pass offset to page through more.",
-      inputSchema: {
+      inputSchema: z.object({
         query: z.string().optional().describe("Wine name search term"),
         color: z.string().optional().describe("Filter by color (Red, White, Rosé)"),
         min_rating: z.number().optional().describe("Minimum rating filter"),
         max_results: z.number().optional().describe("Maximum results (default 25)"),
         offset: z.number().optional().describe("Result offset for pagination (default 0)"),
-      },
-      outputSchema: tastingNotesShape,
+      }),
+      outputSchema: z.object(tastingNotesShape),
       annotations: { title: "Tasting Notes", readOnlyHint: true, openWorldHint: true },
     },
     withTables(["Notes"], ({ query, color, min_rating, max_results, offset }, paths) => {
@@ -1283,8 +1256,8 @@ export function createServer(): McpServer {
         "Force refresh all CellarTracker data from the server. " +
         "Downloads fresh CSV exports for all 8 tables regardless of cache age. " +
         "On a large account some tables can still be downloading when this returns; they finish in the background.",
-      inputSchema: {},
-      outputSchema: refreshDataShape,
+      inputSchema: z.object({}),
+      outputSchema: z.object(refreshDataShape),
       annotations: { title: "Refresh Cellar Data", readOnlyHint: true, openWorldHint: true },
     },
     async () => {
@@ -1370,11 +1343,11 @@ export function createServer(): McpServer {
           "Set up or update your CellarTracker login credentials. " +
           "Validates credentials against CellarTracker before saving. " +
           "Use this if you just installed the plugin or need to change your login.",
-        inputSchema: {
+        inputSchema: z.object({
           username: z.string().describe("Your CellarTracker username"),
           password: z.string().describe("Your CellarTracker password"),
-        },
-        outputSchema: setupCredentialsShape,
+        }),
+        outputSchema: z.object(setupCredentialsShape),
         annotations: { title: "Set Up Credentials", readOnlyHint: false, openWorldHint: true },
       },
       async ({ username, password }) => {
@@ -1478,11 +1451,11 @@ export function createServer(): McpServer {
         description:
           "Remove stored CellarTracker credentials and cached wine data from this machine. " +
           "Use this to fully disconnect your account or free up disk space.",
-        inputSchema: {
+        inputSchema: z.object({
           clear_credentials: z.boolean().optional().describe("Delete saved credentials (default true)"),
           clear_cache: z.boolean().optional().describe("Delete cached CSV exports (default true)"),
-        },
-        outputSchema: clearUserDataShape,
+        }),
+        outputSchema: z.object(clearUserDataShape),
         // openWorldHint: false — spec default is true, but this tool is local-only
         annotations: { title: "Clear User Data", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
       },

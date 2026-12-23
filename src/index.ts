@@ -3,22 +3,17 @@
 /**
  * CellarTracker MCP — entry point.
  *
- * Connects the MCP server to stdio transport (JSON-RPC over stdin/stdout).
+ * Serves MCP over stdio (JSON-RPC over stdin/stdout). The client's first message
+ * picks the protocol: the legacy `initialize` handshake or the 2026-07-28 revision.
  * All diagnostic output goes to stderr; stdout is reserved for the protocol.
  */
 
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
 
 import { createServer } from "./server.js";
 
-async function main(): Promise<void> {
-  const server = createServer();
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-  console.error("cellartracker-mcp: server running on stdio");
-}
-
-main().catch((err: unknown) => {
-  console.error("cellartracker-mcp: fatal error:", err);
-  process.exit(1);
+serveStdio(() => createServer(), {
+  // Clients only see "Internal server error" if createServer() throws; the cause is reported here.
+  onerror: (err) => console.error("cellartracker-mcp: error:", err),
 });
+console.error("cellartracker-mcp: server running on stdio");
