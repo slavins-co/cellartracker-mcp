@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { getCacheDir } from "../config.js";
+import { getCacheDir, getConfigDir } from "../config.js";
 import { createServer, communityScore, formatScores, wineUrl, scoresRecord, toWineRow, clampOffset, clampLimit, paginationFooter } from "../server.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1307,6 +1307,37 @@ describe("structured output — local credential tools", () => {
     expect(sc.credentials).toBe("not_found");
     expect(sc.cacheFilesRemoved).toBe(1);
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "clear-user-data says so when files are left behind (issue #181)",
+    async () => {
+      const home = path.join(tmpDir, "home");
+      vi.spyOn(os, "homedir").mockReturnValue(home);
+      const configDir = getConfigDir();
+      // Never go near the real login: stop if the home directory isn't the fake one.
+      expect(configDir.startsWith(home)).toBe(true);
+      const envPath = path.join(configDir, ".env");
+      const csvPath = path.join(accountDir(tmpDir), "List_latest.csv");
+      fs.mkdirSync(configDir, { recursive: true });
+      fs.writeFileSync(envPath, "CT_USERNAME=placeholder\n");
+      fs.writeFileSync(csvPath, "iWine\n1\n");
+      fs.chmodSync(configDir, 0o500);
+      fs.chmodSync(path.dirname(csvPath), 0o500);
+      try {
+        const r = await client.callTool({ name: "clear-user-data", arguments: {} });
+        expect(r.isError).toBe(true);
+        expect(textOf(r)).not.toMatch(/No credentials file found|No cached files found/);
+        expect(textOf(r)).toContain("Your saved login may still be on this machine");
+        expect(textOf(r)).toContain(envPath);
+        expect(textOf(r)).toContain(csvPath);
+        expect(r.structuredContent).toMatchObject({ credentials: "failed", notDeleted: [envPath, csvPath] });
+      } finally {
+        fs.chmodSync(configDir, 0o700);
+        fs.chmodSync(path.dirname(csvPath), 0o700);
+        vi.restoreAllMocks();
+      }
+    }
+  );
 
   it("setup-credentials rejects malformed input via structured status", async () => {
     // Control-char and over-length inputs are rejected by pure local validation

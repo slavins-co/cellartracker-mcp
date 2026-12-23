@@ -390,4 +390,63 @@ describe("clearUserData", () => {
     expect(result.credentials).toBe("deleted");
     expect(result.cacheFilesRemoved).toBe(1);
   });
+
+  // Root ignores directory permissions, and Windows has no POSIX modes.
+  describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "when something can't be deleted (issue #181)",
+    () => {
+      const locked: string[] = [];
+      const lock = (dir: string, mode: number) => {
+        fs.chmodSync(dir, mode);
+        locked.push(dir);
+      };
+      afterEach(() => {
+        for (const dir of locked.splice(0)) fs.chmodSync(dir, 0o700);
+      });
+
+      it("reports a credentials file it failed to delete, with its path", () => {
+        const configDir = path.join(fakeHome, ".config", "cellartracker-mcp");
+        const envPath = path.join(configDir, ".env");
+        fs.mkdirSync(configDir, { recursive: true });
+        fs.writeFileSync(envPath, "CT_USERNAME=u\nCT_PASSWORD=p\n");
+        lock(configDir, 0o500);
+
+        const result = clearUserData({ credentials: true, cache: false });
+        expect(result.credentials).toBe("failed");
+        expect(result.notDeleted).toEqual([envPath]);
+        expect(fs.existsSync(envPath)).toBe(true);
+      });
+
+      it("reports a cached export it failed to delete, and still deletes the others", () => {
+        const alice = getCacheDir("alice");
+        const bob = getCacheDir("bob");
+        for (const dir of [alice, bob]) fs.writeFileSync(path.join(dir, "List_latest.csv"), "data");
+        lock(alice, 0o500);
+
+        const result = clearUserData({ credentials: false, cache: true });
+        expect(result.cacheFilesRemoved).toBe(1);
+        expect(result.notDeleted).toEqual([path.join(alice, "List_latest.csv")]);
+      });
+
+      it("reports a cache directory it can't look inside", () => {
+        const alice = getCacheDir("alice");
+        fs.writeFileSync(path.join(alice, "List_latest.csv"), "data");
+        lock(alice, 0o000);
+
+        const result = clearUserData({ credentials: false, cache: true });
+        expect(result.cacheFilesRemoved).toBe(0);
+        expect(result.notDeleted).toEqual([]); // the folder isn't ours to tell anyone to delete
+        expect(result.notReadable).toEqual([alice]);
+      });
+    }
+  );
+
+  it("reports nothing as undeleted when there was nothing to delete", () => {
+    expect(clearUserData({ credentials: true, cache: true })).toEqual({
+      credentials: "not_found",
+      cacheFilesRemoved: 0,
+      notDeleted: [],
+      notReadable: [],
+    });
+  });
 });
