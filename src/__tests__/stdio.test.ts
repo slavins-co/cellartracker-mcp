@@ -24,9 +24,16 @@ const DIALECT = "https://json-schema.org/draft/2020-12/schema";
 
 let home: string;
 
+/** Loaded before the server, so a test that needs data it lacks fails instead of calling CellarTracker. */
+const OFFLINE = `--import=data:text/javascript,${encodeURIComponent(
+  'globalThis.fetch = () => Promise.reject(new Error("network blocked in tests"));'
+)}`;
+
 /** A throwaway home, so a developer's saved login and cache are never read. */
 function serverEnv(extra: Record<string, string> = {}): Record<string, string> {
-  return { PATH: process.env.PATH ?? "", HOME: home, USERPROFILE: home, CT_CACHE_DIR: home, ...extra };
+  return {
+    PATH: process.env.PATH ?? "", HOME: home, USERPROFILE: home, CT_CACHE_DIR: home, NODE_OPTIONS: OFFLINE, ...extra,
+  };
 }
 
 beforeAll(() => {
