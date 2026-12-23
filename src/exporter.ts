@@ -94,7 +94,7 @@ function isSubscriptionTable(tableName: string): boolean {
 /** Tables every refresh must deliver; subscription tables are best-effort. */
 const REQUIRED_TABLES = Object.keys(TABLES).filter((t) => !isSubscriptionTable(t));
 
-/** Internal marker for transient failures (network/timeout or HTTP 5xx) that are safe to retry. */
+/** Internal marker for transient failures (network/timeout, blank body or HTTP 5xx) that are safe to retry. */
 class RetryableError extends Error {
   constructor(reason: string) {
     super(reason);
@@ -152,7 +152,7 @@ function decodeBody(buffer: ArrayBuffer, contentType: string | null): string {
  * - AuthError: 401/403, or an HTML body carrying the not-logged-in marker.
  * - SubscriptionError: an HTML body carrying the subscription-required marker.
  * - ServiceError: any other HTML body (maintenance/error page) on a 2xx.
- * - RetryableError: network/timeout failure, body-read failure, or HTTP 5xx.
+ * - RetryableError: network/timeout failure, body-read failure, blank body, or HTTP 5xx.
  * - plain Error("HTTP <status>"): other 4xx (non-retryable, non-auth).
  * Never includes the request URL (which carries the password) in any message.
  */
@@ -193,6 +193,12 @@ async function fetchTableOnce(
   }
   const text = decodeBody(buffer, contentType);
 
+  // A table with no rows still arrives as its header row, so a blank body is a
+  // failed reply. Saving it would replace good data with an empty table (#184).
+  if (!text.trim()) {
+    throw new RetryableError("empty reply");
+  }
+
   // CellarTracker returns HTML (not CSV) both for a not-logged-in session
   // (HTTP 200) and for maintenance/error pages. Only the marker means auth.
   if (text.trimStart().startsWith("<")) {
@@ -210,8 +216,8 @@ async function fetchTableOnce(
 
 /**
  * Fetch a single table from CellarTracker as CSV text, retrying transient
- * failures. Retries network errors and HTTP 5xx (2 retries, jittered exponential
- * backoff ~1s then ~3s); never retries AuthError, SubscriptionError,
+ * failures. Retries network errors, blank replies and HTTP 5xx (2 retries, jittered
+ * exponential backoff ~1s then ~3s); never retries AuthError, SubscriptionError,
  * ServiceError, or 4xx. All
  * attempts share one FETCH_DEADLINE_MS budget; a retry starts only if at least
  * MIN_ATTEMPT_MS would remain after its backoff. Decodes using the charset from
