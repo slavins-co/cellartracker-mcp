@@ -742,16 +742,24 @@ describe("loadTables: optional tables (issue #117)", () => {
   const dir = useTempCacheDir();
   useSimulatedTime();
 
+  it("waits for one never saved, or short sessions would never have it", async () => {
+    seedFreshCache(dir());
+    fs.rmSync(path.join(dir(), "Availability_latest.csv"));
+    stubTables({ Availability: { afterMs: 12_000 } });
+    const r = await load(dir(), ["List"], ["Availability"]);
+    expect(read(r.paths.Availability)).toBe(FRESH_CSV);
+  });
+
   it.each([
     ["can't be downloaded", { respond: down }],
-    ["is slow", { afterMs: 30_000 }],
+    ["takes longer than a client allows", { afterMs: 70_000 }],
   ])("answers without one that %s", async (_label, availability) => {
     seedFreshCache(dir());
     fs.rmSync(path.join(dir(), "Availability_latest.csv"));
     stubTables({ Availability: availability });
     const r = await load(dir(), ["List"], ["Availability"]);
     expect(r.error).toBeUndefined();
-    expect(r.ms).toBeLessThan(6_000);
+    expect(r.ms).toBeLessThan(55_000);
     expect(read(r.paths.List)).toBe(SAVED_CSV);
     expect(r.paths).not.toHaveProperty("Availability"); // absent, which is not the same as refused
   });

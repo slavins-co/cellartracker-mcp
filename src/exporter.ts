@@ -566,8 +566,8 @@ export async function loadTables(
     // Also set when refresh-data started it, even if the saved copy is recent.
     const job = running.get(key);
     if (!job) continue;
-    const overdue = cached !== null && Date.now() - cached.checkedAt > OVERDUE_MS;
-    if (mustHave || (wanted.includes(table) && (overdue || !useSaved))) fullWait.push(job);
+    const overdue = !cached || Date.now() - cached.checkedAt > OVERDUE_MS;
+    if (wanted.includes(table) && (overdue || !useSaved)) fullWait.push(job);
     else if (!cached || wanted.includes(table)) shortWait.push(job);
   }
   await Promise.all([settledWithin(fullWait, CALL_WAIT_MS), settledWithin(shortWait, STALE_WAIT_MS)]);
