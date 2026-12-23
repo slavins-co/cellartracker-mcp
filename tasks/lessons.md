@@ -164,3 +164,6 @@ When a task needs to verify an actual CellarTracker URL pattern resolves (e.g. p
 - Closing stdin now aborts requests still in flight, and they get no answer. A shell pipe such as `echo '...' | node dist/index.js` can lose slow answers; keep stdin open until they arrive.
 - An unknown tool is a JSON-RPC error (`-32602`), not an `isError` result, and SDK messages no longer start with `MCP error -32602:`.
 - The codemod (`npx @modelcontextprotocol/codemod v1-to-v2 .`) re-indents every schema it wraps. This repo has no formatter, so apply its `z.object()` wraps by hand to keep the diff readable. (Issue #115)
+
+## A Setting Has to Be Declared in Two Places
+- The Desktop Extension reads `user_config` in `manifest.json`; the Claude Code plugin reads `userConfig` in `.claude-plugin/plugin.json` and passes it through `${user_config.<key>}` in `.mcp.json`. 0.6.0 shipped the saved-data switch in the first only. `plugin.test.ts` compares the two. To check the plugin without installing it: `claude -p "ok" --plugin-dir <copy> --settings '{"pluginConfigs":{"cellartracker-mcp@inline":{"options":{"use_saved_data":false}}}}'`.
