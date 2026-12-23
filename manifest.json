@@ -13,6 +13,11 @@
     "url": "https://github.com/slavins-co/cellartracker-mcp"
   },
   "license": "MIT",
+  "compatibility": {
+    "runtimes": {
+      "node": ">=22.12.0"
+    }
+  },
   "server": {
     "type": "node",
     "entry_point": "dist/index.js",

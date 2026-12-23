@@ -40,7 +40,7 @@ Credentials are stored in your OS keychain (macOS Keychain / Windows Credential 
 
 ### Claude Code Plugin (Cowork & Code)
 
-Full experience with tools **and** skills.
+Full experience with tools **and** skills. Requires [Node.js](https://nodejs.org/) 22.12 or later (`node --version`). The Desktop Extension uses the Node.js that ships with Claude Desktop.
 
 #### Via Desktop app
 
