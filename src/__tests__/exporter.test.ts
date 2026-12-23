@@ -6,15 +6,21 @@ import {
   AuthError,
   SubscriptionError,
   TABLES,
-  ensureFresh,
-  exportAll,
+  dropRefreshes,
   exportTable,
   fetchTable,
-  getCacheAge,
+  REFUSED,
+  loadTables,
   parseCharset,
-  skippedTables,
+  refreshAll,
 } from "../exporter.js";
-import { loadTable } from "../query.js";
+import { loadDatedTable, loadTable } from "../query.js";
+
+// No test may reach the real CellarTracker. A suite that needs replies stubs fetch,
+// and vi.unstubAllGlobals() puts this back.
+globalThis.fetch = async () => {
+  throw new Error("Unstubbed fetch in a test");
+};
 
 describe("parseCharset", () => {
   it("returns windows-1252 when content-type is null", () => {
@@ -124,111 +130,6 @@ function useTempCacheDir(): () => string {
   });
   return () => cacheDir;
 }
-
-describe("getCacheAge (issue #43 — oldest, not newest)", () => {
-  const dir = useTempCacheDir();
-
-  it("reports the age of the OLDEST _latest.csv, not the newest", () => {
-    // Simulate a partial-failure refresh: 7 tables rewritten just now,
-    // 1 table left stale at 48h old.
-    seedFreshCache(dir(), Date.now());
-    makeStale(dir(), TABLE_NAMES[0]);
-
-    const ageMs = getCacheAge(dir());
-    // Newest-based (old bug) would return ~0; oldest-based returns ~48h.
-    expect(ageMs).not.toBeNull();
-    expect(ageMs!).toBeGreaterThan(24 * 3600 * 1000);
-  });
-
-  it("returns a small age when every _latest.csv is fresh", () => {
-    seedFreshCache(dir(), Date.now());
-    const ageMs = getCacheAge(dir());
-    expect(ageMs).not.toBeNull();
-    expect(ageMs!).toBeLessThan(60 * 1000);
-  });
-
-  it("returns null for an empty cache dir", () => {
-    expect(getCacheAge(dir())).toBeNull();
-  });
-});
-
-describe("ensureFresh cache freshness (issue #43)", () => {
-  const dir = useTempCacheDir();
-
-  it("does NOT re-export when all 8 _latest.csv are fresh", async () => {
-    seedFreshCache(dir(), Date.now());
-    const mock = stubFetchSuccess();
-
-    const paths = await ensureFresh("user", "pass", dir());
-
-    expect(mock).not.toHaveBeenCalled();
-    expect(Object.keys(paths).length).toBe(TABLE_NAMES.length);
-  });
-
-  it("re-exports when one _latest.csv is stale (partial-failure self-heal)", async () => {
-    seedFreshCache(dir(), Date.now());
-    makeStale(dir(), TABLE_NAMES[0]);
-    const mock = stubFetchSuccess();
-
-    await ensureFresh("user", "pass", dir());
-
-    expect(mock).toHaveBeenCalledTimes(TABLE_NAMES.length);
-  });
-});
-
-describe("ensureFresh in-flight dedup (issue #44)", () => {
-  const dir = useTempCacheDir();
-
-  it("collapses concurrent refreshes into exactly one set of fetches", async () => {
-    const mock = stubFetchSuccess(); // empty cache → both callers want a refresh
-
-    await Promise.all([
-      ensureFresh("user", "pass", dir()),
-      ensureFresh("user", "pass", dir()),
-    ]);
-
-    // Without dedup this would be 2 × 8 = 16.
-    expect(mock).toHaveBeenCalledTimes(TABLE_NAMES.length);
-  });
-
-  it("rejects all waiters on failure, then a later call starts a fresh refresh", async () => {
-    // Use a non-retryable failure (HTTP 400) so each table fails on its first
-    // attempt — this isolates dedup behavior from fetchTable's retry (issue #47),
-    // keeping the count at one attempt per table and the test fast.
-    const mock = vi.fn(async () => new Response("bad request", { status: 400 }));
-    vi.stubGlobal("fetch", mock);
-
-    const p1 = ensureFresh("user", "pass", dir());
-    const p2 = ensureFresh("user", "pass", dir());
-    await expect(p1).rejects.toThrow();
-    await expect(p2).rejects.toThrow();
-
-    // A single shared refresh was attempted (8 fetches), not two.
-    expect(mock).toHaveBeenCalledTimes(TABLE_NAMES.length);
-
-    // Slot cleared on failure — the next call must start a brand-new refresh.
-    mock.mockClear();
-    const success = stubFetchSuccess();
-    await ensureFresh("user", "pass", dir());
-    expect(success).toHaveBeenCalledTimes(TABLE_NAMES.length);
-  });
-
-  it("scopes the in-flight promise per cacheDir", async () => {
-    const dirA = dir();
-    const dirB = makeCacheDir();
-    try {
-      const mock = stubFetchSuccess();
-      await Promise.all([
-        ensureFresh("user", "pass", dirA),
-        ensureFresh("user", "pass", dirB),
-      ]);
-      // Two distinct cache dirs → two independent refreshes → 2 × 8.
-      expect(mock).toHaveBeenCalledTimes(TABLE_NAMES.length * 2);
-    } finally {
-      fs.rmSync(dirB, { recursive: true, force: true });
-    }
-  });
-});
 
 const LIST_PARAMS = TABLES.List.params;
 const NOT_LOGGED_IN = "You are currently not logged into CellarTracker.";
@@ -531,50 +432,497 @@ describe("subscription-only export tables", () => {
     expect(Object.keys(TABLES).filter((t) => TABLES[t].subscription)).toEqual(["Availability"]);
   });
 
-  it("exportAll skips a gated Availability table and still returns the other tables", async () => {
-    stubFetchSubscriptionGated(["Availability"]);
-
-    const paths = await exportAll("u", "p", dir());
-
-    expect(Object.keys(paths).sort()).toEqual(TABLE_NAMES.filter((t) => t !== "Availability").sort());
-    expect(skippedTables(paths)).toEqual(["Availability"]);
-  });
-
-  it("removes a stale Availability_latest.csv but keeps its timestamped copies", async () => {
-    seedFreshCache(dir(), Date.now());
+  it("removes the old Availability_latest.csv on refusal but keeps its timestamped copies", async () => {
+    seedFreshCache(dir());
     makeStale(dir(), "Availability");
     const archived = path.join(dir(), "Availability_20260101_120000.csv");
     fs.writeFileSync(archived, "iWine,Wine\n1,Old\n", "utf-8");
     stubFetchSubscriptionGated(["Availability"]);
 
-    await exportAll("u", "p", dir());
+    const { paths, staleNote } = await loadTables("u", "p", dir(), ["List", "Availability"]);
 
+    expect(paths).toEqual({ List: path.join(dir(), "List_latest.csv"), Availability: REFUSED });
+    expect(staleNote).toBeNull();
     expect(fs.existsSync(path.join(dir(), "Availability_latest.csv"))).toBe(false);
     expect(fs.existsSync(archived)).toBe(true);
   });
 
-  it("ensureFresh does not re-export every call once Availability is skipped", async () => {
+  it("remembers the refusal for a day, then asks again and picks up a new subscription", async () => {
+    seedFreshCache(dir());
+    makeStale(dir(), "Availability");
     stubFetchSubscriptionGated(["Availability"]);
-    await ensureFresh("u", "p", dir()); // first refresh skips Availability
+    await loadTables("u", "p", dir(), ["List", "Availability"]);
 
     const mock = stubFetchSuccess();
-    const paths = await ensureFresh("u", "p", dir());
-
+    const again = await loadTables("u", "p", dir(), ["List", "Availability"]);
     expect(mock).not.toHaveBeenCalled();
-    expect(paths.Availability).toBeUndefined();
-    expect(paths.List).toBeDefined();
+    expect(again.paths.Availability).toBe(REFUSED);
+
+    const twoDaysAgo = Date.now() / 1000 - 48 * 3600;
+    fs.utimesSync(path.join(dir(), "Availability_refused"), twoDaysAgo, twoDaysAgo);
+    const later = await loadTables("u", "p", dir(), ["List", "Availability"]);
+    expect(mock).toHaveBeenCalledTimes(1);
+    expect(later.paths.Availability).toBe(path.join(dir(), "Availability_latest.csv"));
+    expect(fs.existsSync(path.join(dir(), "Availability_refused"))).toBe(false);
   });
 
-  it("getCacheAge ignores a stale Availability_latest.csv", () => {
-    seedFreshCache(dir(), Date.now());
-    makeStale(dir(), "Availability");
-    expect(getCacheAge(dir())!).toBeLessThan(60 * 1000);
-  });
-
-  it("still fails the refresh when a required table returns the subscription page", async () => {
+  it("still fails when a required table returns the subscription page", async () => {
     stubFetchSubscriptionGated(["List"]);
+    await expect(loadTables("u", "p", dir(), ["List"])).rejects.toBeInstanceOf(SubscriptionError);
+  });
+});
 
-    await expect(exportAll("u", "p", dir())).rejects.toBeInstanceOf(SubscriptionError);
+/** A CellarTracker stand-in: each table answers after its own delay, or fails, or is refused. */
+interface FakeTable {
+  afterMs?: number;
+  respond?: () => Response;
+}
+
+/**
+ * Simulated time for the suites below. Node's AbortSignal.timeout runs on timers
+ * that vitest can't fake, so it is rebuilt on the faked setTimeout.
+ */
+function useSimulatedTime(): void {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
+      return controller.signal;
+    });
+  });
+  afterEach(async () => {
+    await vi.runAllTimersAsync(); // let background exports finish before the cache dir goes
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+}
+
+const FRESH_CSV = "iWine,Wine\n456,Fresh\n";
+const SAVED_CSV = "iWine,Wine\n123,Test\n"; // what seedFreshCache writes
+
+function stubTables(tables: Record<string, FakeTable> = {}) {
+  const mock = vi.fn(
+    (url: string | URL, init?: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        const { afterMs = 0, respond } = tables[tableOf(url)] ?? {};
+        const timer = setTimeout(() => resolve(respond ? respond() : csvResponse(FRESH_CSV)), afterMs);
+        init?.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(init.signal!.reason);
+        });
+      })
+  );
+  vi.stubGlobal("fetch", mock);
+  return { mock, requests: (table: string) => mock.mock.calls.filter(([url]) => tableOf(url) === table).length };
+}
+
+function tableOf(url: string | URL): string {
+  return new URL(String(url)).searchParams.get("Table") ?? "";
+}
+
+const down = () => new Response("down", { status: 503 });
+const rejected = () => new Response("no", { status: 400 }); // fails at once, with no retry
+const read = (p: string) => fs.readFileSync(p, "utf-8");
+
+/** Load tables as a tool call would. Resolves to the outcome and how long the call took in simulated ms. */
+async function load(cacheDir: string, tables: string[], optional: string[] = [], useSaved = true) {
+  const start = Date.now();
+  let settled = false;
+  const outcome = loadTables("someone", "hunter2", cacheDir, tables, optional, useSaved).then(
+    (r) => ({ ...r, error: undefined as Error | undefined, ms: Date.now() - start }),
+    (error: Error) => ({ paths: {} as Record<string, string>, staleNote: null, error, ms: Date.now() - start })
+  );
+  void outcome.then(() => (settled = true));
+  while (!settled) await vi.advanceTimersByTimeAsync(100);
+  return outcome;
+}
+
+describe("loadTables: which tables are refreshed (issues #43, #117)", () => {
+  const dir = useTempCacheDir();
+  useSimulatedTime();
+
+  it("answers from the cache without a request when every table is fresh", async () => {
+    seedFreshCache(dir());
+    const { mock } = stubTables();
+    const r = await load(dir(), ["List", "Notes"]);
+    expect(mock).not.toHaveBeenCalled();
+    expect(Object.keys(r.paths)).toEqual(["List", "Notes"]);
+    expect(r.staleNote).toBeNull();
+  });
+
+  it("refreshes only the table that is out of date", async () => {
+    seedFreshCache(dir());
+    makeStale(dir(), "Consumed");
+    const { mock, requests } = stubTables();
+    const r = await load(dir(), ["Consumed"]);
+    expect(read(r.paths.Consumed)).toBe(FRESH_CSV);
+    expect(r.staleNote).toBeNull();
+    expect(requests("Consumed")).toBe(1);
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+
+  it("downloads every table on first run, because date order is settled across tables", async () => {
+    const { mock } = stubTables();
+    await load(dir(), ["Pending"]);
+    expect(new Set(mock.mock.calls.map(([url]) => tableOf(url)))).toEqual(new Set(TABLE_NAMES));
+  });
+
+  it("downloads again when an older version saved a blank export", async () => {
+    seedFreshCache(dir());
+    fs.writeFileSync(path.join(dir(), "List_latest.csv"), "");
+    stubTables();
+    expect(read((await load(dir(), ["List"])).paths.List)).toBe(FRESH_CSV);
+  });
+});
+
+describe("loadTables: calls in parallel share one download (issue #44)", () => {
+  const dir = useTempCacheDir();
+  useSimulatedTime();
+
+  it("downloads each table once for parallel calls", async () => {
+    const { mock } = stubTables({ List: { afterMs: 2_000 } });
+    const [a, b] = await Promise.all([load(dir(), ["List"]), load(dir(), ["List", "Notes"])]);
+    expect(a.error ?? b.error).toBeUndefined();
+    expect(mock).toHaveBeenCalledTimes(TABLE_NAMES.length);
+  });
+
+  it("joins a download that an earlier call left running", async () => {
+    const { requests } = stubTables({ Consumed: { afterMs: 30_000 } });
+    await load(dir(), ["List"]);
+    const r = await load(dir(), ["Consumed"]);
+    expect(read(r.paths.Consumed)).toBe(FRESH_CSV);
+    expect(requests("Consumed")).toBe(1);
+  });
+
+  it("fails every waiting call, then lets the next one try again", async () => {
+    const { requests } = stubTables({ List: { respond: rejected } });
+    const [a, b] = await Promise.all([load(dir(), ["List"]), load(dir(), ["List"])]);
+    expect(a.error?.message).toMatch(/'List'.*HTTP 400/);
+    expect(b.error?.message).toBe(a.error?.message);
+    expect(requests("List")).toBe(1);
+
+    stubTables();
+    expect((await load(dir(), ["List"])).error).toBeUndefined();
+  });
+
+  it("keeps two accounts' downloads and failures apart", async () => {
+    const other = makeCacheDir();
+    try {
+      seedFreshCache(dir());
+      seedFreshCache(other);
+      makeStale(dir(), "List");
+      makeStale(other, "List");
+      stubTables({ List: { respond: rejected } });
+      expect((await load(dir(), ["List"])).staleNote).toContain("HTTP 400");
+
+      const { requests } = stubTables();
+      const r = await load(other, ["List"]);
+      expect(requests("List")).toBe(1); // not held back by the first account's failure
+      expect(r.paths.List).toBe(path.join(other, "List_latest.csv"));
+      expect(r.staleNote).toBeNull();
+    } finally {
+      fs.rmSync(other, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("loadTables: slow exports don't hold up tool calls (issue #117)", () => {
+  const dir = useTempCacheDir();
+  useSimulatedTime();
+
+  it("first run: waits for the tables the tool reads, not for a slow one it doesn't", async () => {
+    stubTables({ List: { afterMs: 2_500 }, Consumed: { afterMs: 24_000 } });
+    const r = await load(dir(), ["List"], ["Availability"]);
+    expect(read(r.paths.List)).toBe(FRESH_CSV);
+    expect(r.ms).toBeLessThan(6_000);
+  });
+
+  it("first run: gives the other tables a moment, since they can settle this one's date order", async () => {
+    stubTables({
+      Pending: { afterMs: 1_000, respond: () => csvResponse("Wine,PurchaseDate\nA,10/12/2026\n") },
+      Purchase: { afterMs: 3_000, respond: () => csvResponse("Wine,PurchaseDate\nB,31/3/2026\n") },
+    });
+    const r = await load(dir(), ["Pending"]);
+    const { rows, dateNote } = loadDatedTable(r.paths.Pending);
+    expect(rows[0].PurchaseDate).toBe("2026-12-10"); // day-first, as Purchase shows
+    expect(dateNote).toBeNull();
+  });
+
+  it("first run: an unrelated table that fails doesn't fail the call", async () => {
+    stubTables({ Consumed: { respond: down } });
+    expect((await load(dir(), ["List"])).error).toBeUndefined();
+  });
+
+  it("first run: a table slower than any client allows arrives on a later call", async () => {
+    const { requests } = stubTables({ Consumed: { afterMs: 70_000 } });
+    const first = await load(dir(), ["Consumed"]);
+    expect(first.error?.message).toMatch(/still preparing the 'Consumed' export.*try again/);
+    expect(first.ms).toBeLessThan(55_000); // clients give up at about 60s
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    const second = await load(dir(), ["Consumed"]);
+    expect(read(second.paths.Consumed)).toBe(FRESH_CSV);
+    expect(second.ms).toBeLessThan(1_000);
+    expect(requests("Consumed")).toBe(1);
+  });
+
+  it("out-of-date data: uses the refresh when it finishes quickly", async () => {
+    seedFreshCache(dir(), Date.now() - 30 * 3600_000);
+    stubTables({ List: { afterMs: 2_500 } });
+    const r = await load(dir(), ["List"]);
+    expect(read(r.paths.List)).toBe(FRESH_CSV);
+    expect(r.staleNote).toBeNull();
+  });
+
+  it("out-of-date data: answers from the saved copy, with a note, when the refresh is slow", async () => {
+    seedFreshCache(dir(), Date.now() - 30 * 3600_000);
+    stubTables({ Consumed: { afterMs: 24_000 } });
+    const first = await load(dir(), ["Consumed"]);
+    expect(first.ms).toBeLessThan(6_000);
+    expect(read(first.paths.Consumed)).toBe(SAVED_CSV);
+    expect(first.staleNote).toMatch(/30 hours old \(Consumed\).*refresh is running/);
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    const second = await load(dir(), ["Consumed"]);
+    expect(read(second.paths.Consumed)).toBe(FRESH_CSV);
+    expect(second.staleNote).toBeNull();
+  });
+
+  it("out-of-date data: names only the tables this call read", async () => {
+    seedFreshCache(dir());
+    makeStale(dir(), "Consumed", 24 * 5);
+    stubTables({ Consumed: { afterMs: 24_000 } });
+    expect((await load(dir(), ["List"])).staleNote).toBeNull();
+    expect((await load(dir(), ["Consumed"])).staleNote).toContain("5 days old (Consumed)");
+  });
+});
+
+describe("loadTables: optional tables (issue #117)", () => {
+  const dir = useTempCacheDir();
+  useSimulatedTime();
+
+  it.each([
+    ["can't be downloaded", { respond: down }],
+    ["is slow", { afterMs: 30_000 }],
+  ])("answers without one that %s", async (_label, availability) => {
+    seedFreshCache(dir());
+    fs.rmSync(path.join(dir(), "Availability_latest.csv"));
+    stubTables({ Availability: availability });
+    const r = await load(dir(), ["List"], ["Availability"]);
+    expect(r.error).toBeUndefined();
+    expect(r.ms).toBeLessThan(6_000);
+    expect(read(r.paths.List)).toBe(SAVED_CSV);
+    expect(r.paths).not.toHaveProperty("Availability"); // absent, which is not the same as refused
+  });
+});
+
+describe("loadTables: a refresh that fails (issue #117)", () => {
+  const dir = useTempCacheDir();
+  useSimulatedTime();
+
+  it("says so when a forced refresh is still running, or failed, even if the saved copy is recent", async () => {
+    seedFreshCache(dir(), Date.now() - 2 * 3600_000);
+    stubTables({ Consumed: { afterMs: 70_000, respond: rejected } });
+    const refreshing = refreshAll("someone", "hunter2", dir());
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect((await refreshing).find((o) => o.table === "Consumed")?.status).toBe("running");
+
+    expect((await load(dir(), ["Consumed"])).staleNote).toMatch(/2 hours old \(Consumed\).*refresh is running/);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect((await load(dir(), ["Consumed"])).staleNote).toMatch(/2 hours old \(Consumed\).*HTTP 400/);
+    expect((await load(dir(), ["List"])).staleNote).toBeNull();
+  });
+
+  it("doesn't join a download that is still using the old password", async () => {
+    seedFreshCache(dir());
+    makeStale(dir(), "List");
+    stubTables({ List: { afterMs: 20_000, respond: () => htmlResponse(`<html>${NOT_LOGGED_IN}</html>`) } });
+    await load(dir(), ["List"]);
+    dropRefreshes(); // what saving new credentials does
+
+    stubTables();
+    const r = await load(dir(), ["List"]);
+    expect(read(r.paths.List)).toBe(FRESH_CSV);
+    await vi.advanceTimersByTimeAsync(30_000); // the old download now fails
+    expect((await load(dir(), ["List"])).staleNote).toBeNull();
+  });
+
+  it("doesn't let a download from before a login change overwrite a newer one", async () => {
+    seedFreshCache(dir());
+    makeStale(dir(), "Consumed");
+    stubTables({ Consumed: { afterMs: 40_000, respond: () => csvResponse("iWine,Wine\n1,Earlier\n") } });
+    await load(dir(), ["Consumed"]);
+    dropRefreshes();
+    stubTables();
+    await load(dir(), ["Consumed"]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(read(path.join(dir(), "Consumed_latest.csv"))).toBe(FRESH_CSV);
+  });
+
+  it("retries a request on a dead connection soon enough for a later call to get the data", async () => {
+    let requests = 0;
+    vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+      const isDead = ++requests <= TABLE_NAMES.length; // every first request hangs
+      if (!isDead) return Promise.resolve(csvResponse(FRESH_CSV));
+      return new Promise((_resolve, reject) =>
+        init.signal!.addEventListener("abort", () => reject(init.signal!.reason))
+      );
+    });
+    expect((await load(dir(), ["List"])).error?.message).toContain("still preparing");
+    const second = await load(dir(), ["List"]);
+    expect(read(second.paths.List)).toBe(FRESH_CSV);
+  });
+
+  it("answers from the saved copy and says why, without credentials in the note", async () => {
+    seedFreshCache(dir(), Date.now() - 30 * 3600_000);
+    stubTables({ List: { respond: () => htmlResponse(`<html>${NOT_LOGGED_IN}</html>`) } });
+    const r = await load(dir(), ["List"]);
+    expect(read(r.paths.List)).toBe(SAVED_CSV);
+    expect(r.staleNote).toMatch(/last refresh failed: CellarTracker authentication failed/);
+    expect(r.staleNote).not.toMatch(/hunter2|someone|https?:/);
+  });
+
+  it("waits 5 minutes before trying again, so an outage doesn't cause a burst of logins", async () => {
+    seedFreshCache(dir());
+    makeStale(dir(), "List");
+    const { requests } = stubTables({ List: { respond: rejected } });
+    for (let i = 0; i < 3; i++) await load(dir(), ["List"]);
+    expect(requests("List")).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await load(dir(), ["List"]);
+    expect(requests("List")).toBe(2);
+  });
+
+  it("tries again at once when there is no saved copy, or after new credentials are saved", async () => {
+    const { requests } = stubTables({ List: { respond: rejected } });
+    await load(dir(), ["List"]);
+    await load(dir(), ["List"]);
+    expect(requests("List")).toBe(2);
+
+    seedFreshCache(dir());
+    makeStale(dir(), "List");
+    await load(dir(), ["List"]);
+    expect(requests("List")).toBe(2); // held back
+    dropRefreshes();
+    await load(dir(), ["List"]);
+    expect(requests("List")).toBe(3);
+  });
+
+  it("does not write data back after the cache is cleared", async () => {
+    const { requests } = stubTables({ Consumed: { afterMs: 24_000 } });
+    await load(dir(), ["List"]);
+    for (const f of fs.readdirSync(dir())) fs.rmSync(path.join(dir(), f));
+    dropRefreshes();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fs.readdirSync(dir())).toEqual([]);
+
+    // The next call starts its own download instead of joining the dropped one.
+    expect((await load(dir(), ["Consumed"])).error).toBeUndefined();
+    expect(requests("Consumed")).toBe(2);
+  });
+});
+
+describe("loadTables: with saved data turned off (CT_USE_SAVED_DATA)", () => {
+  const dir = useTempCacheDir();
+  useSimulatedTime();
+  beforeEach(() => seedFreshCache(dir(), Date.now() - 30 * 3600_000));
+
+  it("waits for the refresh instead of answering from the saved copy", async () => {
+    stubTables({ Consumed: { afterMs: 24_000 } });
+    const r = await load(dir(), ["Consumed"], [], false);
+    expect(read(r.paths.Consumed)).toBe(FRESH_CSV);
+    expect(r.staleNote).toBeNull();
+    expect(r.ms).toBeGreaterThan(23_000);
+  });
+
+  it("still doesn't wait for tables the tool doesn't read", async () => {
+    stubTables({ List: { afterMs: 2_500 }, Consumed: { afterMs: 24_000 } });
+    expect((await load(dir(), ["List"], [], false)).ms).toBeLessThan(3_000);
+  });
+
+  it.each([
+    ["too slow", { afterMs: 70_000 }, /still preparing the 'Consumed' export/],
+    ["failing", { respond: rejected }, /HTTP 400/],
+  ])("returns an error that names the setting when the refresh is %s", async (_label, consumed, reason) => {
+    stubTables({ Consumed: consumed });
+    const r = await load(dir(), ["Consumed"], [], false);
+    expect(r.error?.message).toMatch(reason);
+    expect(r.error?.message).toContain("CT_USE_SAVED_DATA is off");
+    expect(r.ms).toBeLessThan(55_000);
+  });
+
+  it("answers from the cache as usual while it is under 24 hours old", async () => {
+    seedFreshCache(dir());
+    const { mock } = stubTables();
+    expect(read((await load(dir(), ["Consumed"], [], false)).paths.Consumed)).toBe(SAVED_CSV);
+    expect(mock).not.toHaveBeenCalled();
+  });
+});
+
+describe("refreshAll (refresh-data)", () => {
+  const dir = useTempCacheDir();
+  useSimulatedTime();
+
+  it("starts nothing new if the cache is cleared while it waits for an earlier download", async () => {
+    seedFreshCache(dir());
+    makeStale(dir(), "Consumed");
+    const { requests } = stubTables({ Consumed: { afterMs: 24_000 } });
+    await load(dir(), ["Consumed"]);
+    const refreshing = refreshAll("someone", "hunter2", dir());
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    for (const f of fs.readdirSync(dir())) fs.rmSync(path.join(dir(), f));
+    dropRefreshes();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await refreshing).find((o) => o.table === "Consumed")?.status).toBe("failed");
+    expect(requests("Consumed")).toBe(1);
+    expect(fs.readdirSync(dir())).toEqual([]);
+  });
+
+  async function refresh() {
+    const start = Date.now();
+    let ms = -1;
+    const outcomes = refreshAll("someone", "hunter2", dir()).finally(() => (ms = Date.now() - start));
+    while (ms < 0) await vi.advanceTimersByTimeAsync(100);
+    return { ms, byTable: Object.fromEntries((await outcomes).map((o) => [o.table, o])) };
+  }
+
+  it("downloads every table even when the cache is fresh", async () => {
+    seedFreshCache(dir());
+    const { mock } = stubTables();
+    const { byTable } = await refresh();
+    expect(mock).toHaveBeenCalledTimes(TABLE_NAMES.length);
+    expect(Object.values(byTable).every((o) => o.status === "refreshed")).toBe(true);
+  });
+
+  it("reports each table on its own: refreshed, still running, failed or refused", async () => {
+    seedFreshCache(dir());
+    stubTables({
+      Consumed: { afterMs: 70_000 },
+      Notes: { respond: () => csvResponse("") },
+      Availability: { respond: () => htmlResponse(SUBSCRIPTION_PAGE) },
+    });
+    const { ms, byTable } = await refresh();
+    expect(ms).toBeLessThan(55_000);
+    expect(byTable.List.status).toBe("refreshed");
+    expect(byTable.Consumed.status).toBe("running");
+    expect(byTable.Availability.status).toBe("refused");
+    expect(byTable.Notes).toMatchObject({ status: "failed" });
+    expect(read(path.join(dir(), "Notes_latest.csv"))).toBe(SAVED_CSV);
+  });
+
+  it("downloads again rather than settling for one that began before it was asked", async () => {
+    // A bottle added on the website just now would be missing from the earlier download.
+    seedFreshCache(dir());
+    makeStale(dir(), "List");
+    const { requests } = stubTables({ List: { afterMs: 10_000 } });
+    await load(dir(), ["List"]);
+    const both = await Promise.all([refresh(), refresh()]);
+    expect(both.every((r) => r.byTable.List.status === "refreshed")).toBe(true);
+    expect(requests("List")).toBe(2); // the earlier one, then one shared by both refreshes
   });
 });
 
@@ -639,7 +987,8 @@ describe("blank export replies (issue #184)", () => {
     // CellarTracker sends the header with no trailing newline.
     stubBodies({ Pending: "iWine,PurchaseDate,Wine" });
     const latest = await exportTable("u", "p", "Pending", dir());
-    expect(fs.readFileSync(latest, "utf-8")).toBe("iWine,PurchaseDate,Wine");
-    expect(loadTable(latest)).toEqual([]);
+    expect(latest).toBe(path.join(dir(), "Pending_latest.csv"));
+    expect(fs.readFileSync(latest!, "utf-8")).toBe("iWine,PurchaseDate,Wine");
+    expect(loadTable(latest!)).toEqual([]);
   });
 });

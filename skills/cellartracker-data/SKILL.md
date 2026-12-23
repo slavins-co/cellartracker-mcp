@@ -20,11 +20,13 @@ This skill enables Claude to parse, query, and cross-reference CellarTracker dat
 - `consumption-history` — wines you've opened, with tasting context
 - `tasting-notes` — your tasting notes and reviews with ratings and scores
 - `bottle-details` — individual bottles (cellar + consumed) by wine name, location, bin, size, or barcode
-- `refresh-data` — force a fresh pull from CellarTracker
+- `refresh-data` — force a fresh pull from CellarTracker; a table it lists as still downloading finishes in the background
+
+**Out-of-date data:** a result with a `staleNote` comes from a saved copy that may be missing recent changes. Tell the user how old it is. If the note says a refresh is running, the same call returns current data about a minute later. "Still preparing the export" means the same for a table with no saved copy yet.
 
 **For bulk or SQL-style analysis (Claude Code)**, MCP resources expose the same cached CSVs directly — no per-tool result caps, and no need to hunt for the cache path:
 - `cellartracker://tables/<Table>` — the full raw CSV for one of the 8 tables (e.g. `cellartracker://tables/List`), `text/csv`, refreshed via the same cache the tools use
-- `cellartracker://meta/cache` — JSON with per-table freshness timestamps and server version, useful to check before treating a resource read as current
+- `cellartracker://meta/cache` — JSON with server version and, per table, `lastModified`, `stale`, `refreshing` and `lastError`; check it before treating a resource read as current
 
 **When MCP is not available (Claude.ai Projects)**, look for uploaded CSV files:
 - Individual `*_latest.csv` files (most common)

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,10 +6,17 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { getCacheDir, getConfigDir } from "../config.js";
+import { clearUserData, getCacheDir, getConfigDir } from "../config.js";
+import { AuthError } from "../exporter.js";
 import { createServer, communityScore, formatScores, wineUrl, scoresRecord, toWineRow, clampOffset, clampLimit, paginationFooter } from "../server.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// No test may reach the real CellarTracker. A suite that needs replies stubs fetch,
+// and vi.unstubAllGlobals() puts this back.
+globalThis.fetch = async () => {
+  throw new Error("Unstubbed fetch in a test");
+};
 
 /** The cache directory of the account every fixture uses, inside the given CT_CACHE_DIR. */
 function accountDir(root: string): string {
@@ -724,6 +731,7 @@ describe("structured output — data tools (fixture cache)", () => {
         if (table === "Availability") continue;
         fs.writeFileSync(path.join(accountDir(dir), `${table}_latest.csv`), body, "utf-8");
       }
+      fs.writeFileSync(path.join(accountDir(dir), "Availability_refused"), "");
       process.env.CT_CACHE_DIR = dir;
 
       const rec = await call("drinking-recommendations", {});
@@ -1199,6 +1207,149 @@ describe("structured output — refresh-data (stubbed fetch)", () => {
     } finally {
       await Promise.all([client.close(), server.close()]);
     }
+  });
+});
+
+describe("out-of-date data (issue #117)", () => {
+  const savedEnv: Record<string, string | undefined> = {};
+  let root: string;
+  let client: Client;
+  let server: ReturnType<typeof createServer>;
+  /** How the stand-in CellarTracker answers each table. Default: HTTP 400, a failure with no retry. */
+  let reply: (table: string) => Response | Promise<Response>;
+
+  beforeEach(async () => {
+    for (const k of ["CT_CACHE_DIR", "CT_USERNAME", "CT_PASSWORD", "CT_USE_SAVED_DATA"]) savedEnv[k] = process.env[k];
+    delete process.env.CT_USE_SAVED_DATA;
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "ct-stale-"));
+    process.env.CT_CACHE_DIR = root;
+    process.env.CT_USERNAME = "test-user";
+    process.env.CT_PASSWORD = "test-pass";
+    const threeDaysAgo = Date.now() / 1000 - 72 * 3600;
+    for (const [table, body] of Object.entries(FIXTURES)) {
+      const file = path.join(accountDir(root), `${table}_latest.csv`);
+      fs.writeFileSync(file, body);
+      fs.utimesSync(file, threeDaysAgo, threeDaysAgo);
+    }
+    reply = () => new Response("no", { status: 400 });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL) => reply(new URL(String(url)).searchParams.get("Table") ?? ""))
+    );
+    server = createServer();
+    client = new Client({ name: "test-client", version: "0.0.0" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([client.connect(ct), server.connect(st)]);
+  });
+
+  afterEach(async () => {
+    try {
+      await Promise.all([client.close(), server.close()]);
+    } finally {
+      vi.unstubAllGlobals();
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["search-cellar", {}, "List, Availability"],
+    ["search-cellar", { query: "no such wine" }, "List, Availability"],
+    ["drinking-recommendations", {}, "List, Availability"],
+    ["cellar-stats", {}, "List"],
+    ["purchase-history", {}, "Purchase"],
+    ["recent-deliveries", {}, "Purchase"],
+    ["incoming-orders", {}, "Pending"],
+    ["bottle-details", {}, "Bottles"],
+    ["get-wishlist", {}, "Tag"],
+    ["consumption-history", {}, "Consumed"],
+    ["tasting-notes", {}, "Notes"],
+  ])("%s %o answers from saved data and says how old it is", async (name, args, tables) => {
+    const r = await client.callTool({ name, arguments: args });
+    expect(r.isError).toBeFalsy();
+    const { staleNote } = r.structuredContent as { staleNote?: string };
+    expect(staleNote).toContain(`3 days old (${tables})`);
+    expect(staleNote).toContain("HTTP 400");
+    expect(textOf(r)).toContain(staleNote);
+  });
+
+  it("returns an error instead when CT_USE_SAVED_DATA is off", async () => {
+    process.env.CT_USE_SAVED_DATA = "false";
+    const r = await client.callTool({ name: "consumption-history", arguments: {} });
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toMatch(/HTTP 400.*CT_USE_SAVED_DATA is off/);
+  });
+
+  it("doesn't blame the subscription when the Availability table just hasn't loaded", async () => {
+    fs.rmSync(path.join(accountDir(root), "Availability_latest.csv"));
+    const r = await client.callTool({ name: "drinking-recommendations", arguments: {} });
+    expect(r.isError).toBeFalsy();
+    expect(textOf(r)).toContain("could not be loaded yet");
+    expect(textOf(r)).not.toContain("active CellarTracker subscription");
+  });
+
+  it("adds no note once the data is current", async () => {
+    reply = (table) => new Response(FIXTURES[table], { status: 200 });
+    const r = await client.callTool({ name: "search-cellar", arguments: {} });
+    expect(r.structuredContent).not.toHaveProperty("staleNote");
+    expect(textOf(r)).not.toContain("saved CellarTracker data");
+  });
+
+  it("puts the note beside a table read as a resource, leaving the CSV as it is", async () => {
+    const { contents } = await client.readResource({ uri: "cellartracker://tables/List" });
+    expect(contents).toHaveLength(2);
+    expect(contents[0]).toMatchObject({ mimeType: "text/csv", text: FIXTURES.List });
+    expect(contents[1]).toMatchObject({ mimeType: "text/plain", text: expect.stringContaining("3 days old (List)") });
+  });
+
+  it("reports staleness and the last error in cellartracker://meta/cache", async () => {
+    await client.callTool({ name: "cellar-stats", arguments: {} });
+    const content = resourceContentOf(await client.readResource({ uri: "cellartracker://meta/cache" }));
+    const { tables } = JSON.parse(content.text ?? "{}");
+    expect(tables.List).toEqual({
+      lastModified: expect.any(String),
+      stale: true,
+      refreshing: false,
+      lastError: expect.stringContaining("HTTP 400"),
+    });
+  });
+
+  it("refresh-data reports a table that failed and keeps the ones that worked", async () => {
+    reply = (table) =>
+      table === "Notes" ? new Response("no", { status: 400 }) : new Response(FIXTURES[table], { status: 200 });
+    const r = await client.callTool({ name: "refresh-data", arguments: {} });
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toContain("Data partly refreshed");
+    expect(textOf(r)).toMatch(/Notes\s+FAILED {2}\(.*HTTP 400\)/);
+    const sc = r.structuredContent as { tables: { name: string }[]; failed: { name: string }[] };
+    expect(sc.failed.map((f) => f.name)).toEqual(["Notes"]);
+    expect(sc.tables).toHaveLength(7);
+  });
+
+  it("refresh-data gives one message when nothing could be refreshed", async () => {
+    reply = () => new Response("", { status: 401 });
+    const r = await client.callTool({ name: "refresh-data", arguments: {} });
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toBe(new AuthError().message);
+  });
+
+  it("clearing the cache drops a refresh in progress, so it can't bring the data back", async () => {
+    const release: (() => void)[] = [];
+    reply = (table) =>
+      table === "List"
+        ? new Response(FIXTURES.List, { status: 200 })
+        : new Promise((resolve) => release.push(() => resolve(new Response(FIXTURES[table], { status: 200 }))));
+    await client.callTool({ name: "cellar-stats", arguments: {} });
+    expect(release.length).toBeGreaterThan(0); // other tables are still downloading
+    fs.writeFileSync(path.join(accountDir(root), "Availability_refused"), "");
+
+    clearUserData({ credentials: false, cache: true });
+    release.forEach((done) => done());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(fs.readdirSync(accountDir(root))).toEqual([]);
   });
 });
 

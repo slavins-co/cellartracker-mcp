@@ -84,14 +84,14 @@ Credentials are stored only on your machine. When using the setup tool, they pas
 | `consumption-history` | Wines you've opened — by name, color, or date range |
 | `tasting-notes` | Your tasting notes and reviews with ratings and scores |
 | `bottle-details` | Find individual bottles by name, location, bin, size, or barcode — cellar and consumed |
-| `refresh-data` | Force a fresh pull (auto-refreshes every 24 hours) |
+| `refresh-data` | Force a fresh pull of every table. Data over 24 hours old also refreshes on its own |
 | `clear-user-data` | Remove stored credentials and cached data from this machine (Claude Code plugin only) |
 
 Every tool returns structured JSON alongside its readable text, so clients can compute over results directly. List tools support `offset` pagination past the 25-per-page cap.
 
 ### Resources
 
-For bulk analysis without per-tool result caps, the server also exposes the cached table exports as MCP resources: `cellartracker://tables/<Table>` (raw CSV, one per table — List, Notes, Purchase, Consumed, Availability, Tag, Bottles, Pending) and `cellartracker://meta/cache` (JSON freshness timestamps per table plus the server version, readable without credentials).
+For bulk analysis without per-tool result caps, the server also exposes the cached table exports as MCP resources: `cellartracker://tables/<Table>` (raw CSV, one per table — List, Notes, Purchase, Consumed, Availability, Tag, Bottles, Pending) and `cellartracker://meta/cache` (JSON per table: when it was saved, whether it is out of date, whether a refresh is running and why the last one failed, plus the server version; readable without credentials).
 
 ## Included skills
 
@@ -105,7 +105,14 @@ To customize the evaluator for your preferences, copy `skills/wine-purchase-eval
 
 ## How it works
 
-CellarTracker has no official API. This server uses their [CSV export endpoint](https://support.cellartracker.com/article/29-exporting-data), which authenticates with your username and password over HTTPS. Data is cached locally, separately for each account, and auto-refreshes every 24 hours.
+CellarTracker has no official API. This server uses their [CSV export endpoint](https://support.cellartracker.com/article/29-exporting-data), which authenticates with your username and password over HTTPS. Data is cached locally, separately for each account. When you use a tool and the data is over 24 hours old, it is refreshed first.
+
+Large cellars can take CellarTracker a while to export, so a tool doesn't wait for a slow one. It answers from the saved copy, tells you how old that is, and finishes the refresh in the background. The first time you use a tool there is no saved copy, so it can take up to 50 seconds; if it says the export is still being prepared, ask again in a minute.
+
+If you would rather wait than see an older copy, turn that off. Tools then wait up to 50 seconds for current data, and return an error if it doesn't arrive.
+
+- **Desktop Extension:** turn off *Use saved data when CellarTracker is slow* in the extension's settings.
+- **Claude Code plugin or another MCP client:** set the environment variable `CT_USE_SAVED_DATA=false`.
 
 The server can only access **your** data — inventory, purchases, notes, and wishlist. It cannot search CellarTracker's full wine database.
 
