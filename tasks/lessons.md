@@ -155,3 +155,6 @@ When a task needs to verify an actual CellarTracker URL pattern resolves (e.g. p
 
 ## Unstubbed Tests Can Reach the Real CellarTracker
 - A cache-only test starts making requests as soon as a table looks out of date. The exporter and server test files replace `globalThis.fetch` with one that throws, and `vi.unstubAllGlobals()` restores that one. Do the same in any new test file that calls a tool.
+
+## A Setting Has to Be Declared in Two Places
+- The Desktop Extension reads `user_config` in `manifest.json`; the Claude Code plugin reads `userConfig` in `.claude-plugin/plugin.json` and passes it through `${user_config.<key>}` in `.mcp.json`. 0.6.0 shipped the saved-data switch in the first only. `plugin.test.ts` compares the two. To check the plugin without installing it: `claude -p "ok" --plugin-dir <copy> --settings '{"pluginConfigs":{"cellartracker-mcp@inline":{"options":{"use_saved_data":false}}}}'`.
