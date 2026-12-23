@@ -96,10 +96,14 @@ export type TastingRow = z.infer<typeof tastingRowSchema>;
 /** Present only when the export's date order had to be assumed. */
 const dateNoteField = z.string().optional();
 
+/** Present only when professional scores and drinkability data are missing: says why. */
+const availabilityNoteField = z.string().optional();
+
 /** Present only when the answer uses a saved copy that may be missing recent changes. */
 const staleNoteField = z.string().optional();
 
 export const searchCellarShape = {
+  availabilityNote: availabilityNoteField,
   dateNote: dateNoteField,
   staleNote: staleNoteField,
   total: z.number(),
@@ -120,6 +124,7 @@ export const drinkingRecommendationSchema = wineRowSchema.extend({
 export type DrinkingRecommendation = z.infer<typeof drinkingRecommendationSchema>;
 
 export const drinkingRecommendationsShape = {
+  availabilityNote: availabilityNoteField,
   dateNote: dateNoteField,
   staleNote: staleNoteField,
   recommendations: z.array(drinkingRecommendationSchema),
@@ -200,7 +205,8 @@ export const tastingNotesShape = {
 };
 
 export const refreshDataShape = {
-  refreshedAt: z.string(),
+  /** Absent when no table had been refreshed by the time the tool answered. */
+  refreshedAt: z.string().optional(),
   serverVersion: z.string(),
   tables: z.array(
     z.object({ name: z.string(), rows: z.number(), description: z.string() })

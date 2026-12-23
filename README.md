@@ -109,7 +109,7 @@ CellarTracker has no official API. This server uses their [CSV export endpoint](
 
 Large cellars can take CellarTracker a while to export, so a tool doesn't wait for a slow one. It answers from the saved copy, tells you how old that is, and finishes the refresh in the background. The first time you use a tool there is no saved copy, so it can take up to 50 seconds; if it says the export is still being prepared, ask again in a minute.
 
-If you would rather wait than see an older copy, turn that off. Tools then wait up to 50 seconds for current data, and return an error if it doesn't arrive.
+If you would rather wait than see an older copy, turn that off. Tools then wait up to 50 seconds for current data, and return an error if it doesn't arrive. Professional scores are the exception: if only those are missing, they are left out and the answer says so.
 
 - **Desktop Extension:** turn off *Use saved data when CellarTracker is slow* in the extension's settings.
 - **Claude Code plugin or another MCP client:** set the environment variable `CT_USE_SAVED_DATA=false`.

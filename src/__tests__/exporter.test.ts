@@ -699,6 +699,21 @@ describe("loadTables: slow exports don't hold up tool calls (issue #117)", () =>
   });
 });
 
+describe("loadTables: a second call during the first download (issue #117)", () => {
+  const dir = useTempCacheDir();
+  useSimulatedTime();
+
+  it("still gives tables never downloaded a moment to settle the date order", async () => {
+    stubTables({
+      Pending: { afterMs: 1_000, respond: () => csvResponse("Wine,PurchaseDate\nA,10/12/2026\n") },
+      Purchase: { afterMs: 8_000, respond: () => csvResponse("Wine,PurchaseDate\nB,31/3/2026\n") },
+    });
+    await load(dir(), ["List"]);
+    const r = await load(dir(), ["Pending"]); // saved by now, but Purchase isn't
+    expect(loadDatedTable(r.paths.Pending).rows[0].PurchaseDate).toBe("2026-12-10");
+  });
+});
+
 describe("loadTables: optional tables (issue #117)", () => {
   const dir = useTempCacheDir();
   useSimulatedTime();
@@ -747,6 +762,16 @@ describe("loadTables: a refresh that fails (issue #117)", () => {
     expect(read(r.paths.List)).toBe(FRESH_CSV);
     await vi.advanceTimersByTimeAsync(30_000); // the old download now fails
     expect((await load(dir(), ["List"])).staleNote).toBeNull();
+  });
+
+  it("sends no retry with a login that has been cleared or replaced", async () => {
+    seedFreshCache(dir());
+    makeStale(dir(), "List");
+    const { requests } = stubTables({ List: { afterMs: 10_000, respond: down } });
+    await load(dir(), ["List"]);
+    dropRefreshes();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(requests("List")).toBe(1);
   });
 
   it("doesn't let a download from before a login change overwrite a newer one", async () => {

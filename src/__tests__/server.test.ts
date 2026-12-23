@@ -1288,6 +1288,8 @@ describe("out-of-date data (issue #117)", () => {
     const r = await client.callTool({ name: "drinking-recommendations", arguments: {} });
     expect(r.isError).toBeFalsy();
     expect(textOf(r)).toContain("could not be loaded yet");
+    const { availabilityNote } = r.structuredContent as { availabilityNote?: string };
+    expect(availabilityNote).toContain("could not be loaded yet");
     expect(textOf(r)).not.toContain("active CellarTracker subscription");
   });
 
@@ -1327,6 +1329,22 @@ describe("out-of-date data (issue #117)", () => {
     const sc = r.structuredContent as { tables: { name: string }[]; failed: { name: string }[] };
     expect(sc.failed.map((f) => f.name)).toEqual(["Notes"]);
     expect(sc.tables).toHaveLength(7);
+  });
+
+  it("refresh-data doesn't claim a refresh time when nothing has arrived", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      reply = () => new Promise(() => {});
+      const pending = client.callTool({ name: "refresh-data", arguments: {} });
+      await vi.advanceTimersByTimeAsync(51_000);
+      const r = await pending;
+      expect(textOf(r)).toContain("No data refreshed yet");
+      expect(textOf(r)).not.toMatch(/refreshed at/);
+      expect(r.structuredContent).not.toHaveProperty("refreshedAt");
+      expect((r.structuredContent as { stillDownloading: string[] }).stillDownloading).toHaveLength(8);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("refresh-data gives one message when nothing could be refreshed", async () => {

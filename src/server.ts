@@ -528,7 +528,13 @@ export function createServer(): McpServer {
 
       return withDateNote(avail.dateNote, {
         content: [{ type: "text", text: lines.join("\n") }],
-        structuredContent: { total, offset: off, count: shown.length, wines: shown.map(toWineRow) },
+        structuredContent: {
+          total,
+          offset: off,
+          count: shown.length,
+          wines: shown.map(toWineRow),
+          ...(avail.note && { availabilityNote: avail.note }),
+        },
       });
     }, ["Availability"])
   );
@@ -627,7 +633,7 @@ export function createServer(): McpServer {
 
       return withDateNote(avail.dateNote, {
         content: [{ type: "text", text: lines.join("\n") }],
-        structuredContent: { recommendations },
+        structuredContent: { recommendations, ...(avail.note && { availabilityNote: avail.note }) },
       });
     }, ["Availability"])
   );
@@ -1313,9 +1319,11 @@ export function createServer(): McpServer {
       const stillDownloading = outcomes.filter((o) => o.status === "running").map((o) => o.table);
 
       const lines = [
-        stillDownloading.length + failures.length === 0
-          ? `Data refreshed at ${timestamp}`
-          : `Data partly refreshed at ${timestamp}`,
+        tables.length === 0
+          ? "No data refreshed yet"
+          : stillDownloading.length + failures.length === 0
+            ? `Data refreshed at ${timestamp}`
+            : `Data partly refreshed at ${timestamp}`,
         "",
         ...tableLines,
       ];
@@ -1333,7 +1341,7 @@ export function createServer(): McpServer {
       return {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: {
-          refreshedAt: timestamp,
+          ...(tables.length > 0 && { refreshedAt: timestamp }),
           serverVersion: version,
           tables,
           ...(stillDownloading.length > 0 && { stillDownloading }),

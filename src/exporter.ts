@@ -235,13 +235,14 @@ async function fetchTableOnce(
  * Content-Type header, falling back to windows-1252.
  *
  * `opts.baseDelayMs` (default 1000) sets the backoff base; tests pass 0.
- * `opts.deadlineMs` (default FETCH_DEADLINE_MS) sets the budget.
+ * `opts.deadlineMs` (default FETCH_DEADLINE_MS) sets the budget. No retry starts
+ * once `opts.isDropped` returns true.
  */
 export async function fetchTable(
   user: string,
   password: string,
   extraParams: Record<string, string>,
-  opts: { baseDelayMs?: number; deadlineMs?: number } = {}
+  opts: { baseDelayMs?: number; deadlineMs?: number; isDropped?: () => boolean } = {}
 ): Promise<string> {
   const params = new URLSearchParams({
     User: user,
@@ -280,7 +281,7 @@ export async function fetchTable(
         baseDelayMs * Math.pow(3, attempt - 1) * (0.85 + Math.random() * 0.3);
       if (attempt < MAX_ATTEMPTS && deadline - performance.now() - delay >= MIN_ATTEMPT_MS) {
         await sleep(delay);
-        continue;
+        if (!opts.isDropped?.()) continue;
       }
       // Out of attempts or time. The message is a status or error name only,
       // never the URL, so the password in its query string cannot leak.
@@ -373,6 +374,7 @@ export async function exportTable(
   try {
     csvText = await fetchTable(username, password, TABLES[tableName].params, {
       deadlineMs: EXPORT_DEADLINE_MS,
+      isDropped: () => startedIn !== dropCount,
     });
   } catch (e) {
     if (!(e instanceof SubscriptionError && isSubscriptionTable(tableName))) throw e;
@@ -521,7 +523,8 @@ export const REFUSED = "";
  * to STALE_WAIT_MS for one with a saved copy, up to CALL_WAIT_MS for one
  * without. An export that takes longer carries on for the next call. The other
  * tables are refreshed too because `resolveDateOrder()` settles a small table's
- * date order from its siblings; on first run they get STALE_WAIT_MS to arrive.
+ * date order from its siblings. One that was never downloaded gets STALE_WAIT_MS
+ * to arrive, whichever tool asks.
  *
  * Returns table name → path (see REFUSED), and a note for the reader when a saved
  * copy may be behind. Throws when a table has no saved copy and could not be
@@ -542,7 +545,6 @@ export async function loadTables(
     return cached && (useSaved || !isStale(cached)) ? cached : null;
   };
   const wanted = [...required, ...optional];
-  const firstRun = required.some((table) => !cachedTable(cacheDir, table));
   const fullWait: Promise<unknown>[] = [];
   const shortWait: Promise<unknown>[] = [];
   for (const table of Object.keys(TABLES)) {
@@ -558,7 +560,7 @@ export async function loadTables(
     const job = running.get(key);
     if (!job) continue;
     if (mustHave || (!useSaved && wanted.includes(table))) fullWait.push(job);
-    else if (firstRun || wanted.includes(table)) shortWait.push(job);
+    else if (!cached || wanted.includes(table)) shortWait.push(job);
   }
   await Promise.all([settledWithin(fullWait, CALL_WAIT_MS), settledWithin(shortWait, STALE_WAIT_MS)]);
 
